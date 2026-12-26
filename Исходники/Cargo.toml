@@ -1,0 +1,32 @@
+[package]
+name = "pixel-desktop"
+version = "5.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "pixel-desktop"
+path = "native/main.rs"
+
+[features]
+qa = ["pixel-files/qa"]
+setup = []
+
+[profile.release]
+opt-level = "s"
+lto = false
+strip = true
+panic = "abort"
+
+[workspace]
+members=["files"]
+resolver="2"
+
+[dependencies]
+pixel-files={path="files"}
+windows = {version="0.58.0",features=["Foundation","Foundation_Collections","Media_Control","Storage_Streams","Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_UI_Shell_PropertiesSystem","Win32_System_Com","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_Media_Audio","Win32_Media_Audio_Endpoints","Win32_System_Wmi","Win32_System_Ole","Win32_Networking_WinHttp","Win32_UI_WindowsAndMessaging","Win32_UI_Controls","Win32_System_SystemServices","Win32_System_Memory","Win32_System_DataExchange","Win32_Graphics_Dwm","Devices_Radios","Win32_Storage_FileSystem"]}
+
+[[bin]]
+name = "setup"
+path = "installer/setup.rs"
+required-features = ["setup"]
