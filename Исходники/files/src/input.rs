@@ -384,7 +384,7 @@ impl App {
                 if !self.testing && crate::routes::pin(self.h, &p) {
                     self.toast("Папка закреплена в доке");
                 } else {
-                    self.toast("Запустите Pixel Desktop 5.0, чтобы закрепить папку");
+                    self.toast("Запустите Pixel Launcher, чтобы закрепить папку");
                 }
             }
 

@@ -28,6 +28,7 @@ extern "system" {
     fn GdipGetImageGraphicsContext(img: H, g: &mut H) -> i32;
     fn GdipSetSmoothingMode(g: H, mode: i32) -> i32;
     fn GdipSetTextRenderingHint(g: H, mode: i32) -> i32;
+    fn GdipSetPixelOffsetMode(g: H, mode: i32) -> i32;
     fn GdipSetPageUnit(g: H, unit: i32) -> i32;
     fn GdipScaleWorldTransform(g: H, x: f32, y: f32, order: i32) -> i32;
     fn GdipSaveGraphics(g: H, state: &mut u32) -> i32;
@@ -117,6 +118,8 @@ pub fn alpha(c: C, a: i32) -> C {
 }
 pub struct Canvas {
     pub dc: H,
+    bits: *mut u8,
+    pub scale: f32,
     pub w: i32,
     pub h: i32,
     old: H,
@@ -154,7 +157,11 @@ impl Canvas {
             );
             GdipGetImageGraphicsContext(img, &mut g);
             GdipSetPageUnit(g, 2);
-            GdipSetSmoothingMode(g, 4);
+            // Request 8x8 edge coverage for paths and circular icons.
+            if GdipSetSmoothingMode(g, 5) != 0 {
+                GdipSetSmoothingMode(g, 4);
+            }
+            GdipSetPixelOffsetMode(g, 4);
             GdipSetTextRenderingHint(g, 3);
             GdipScaleWorldTransform(g, k, k, 0);
             GdipCreateSolidFill(0, &mut b);
@@ -181,6 +188,8 @@ impl Canvas {
             }
             Self {
                 dc,
+                bits,
+                scale: k,
                 w,
                 h,
                 old,
@@ -261,7 +270,13 @@ impl Canvas {
             GdipSetSolidFillColor(self.b, c);
             let d = (2 * r).min(w).min(h);
             if d <= 1 {
-                GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                if w == 1 || h == 1 {
+                    crate::typography::on_grid(self.g, [x, y, w, h], |[x, y, w, h]| {
+                        GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                    });
+                } else {
+                    GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                }
                 return;
             }
             if w == h && d == w {
@@ -296,6 +311,9 @@ impl Canvas {
     pub fn measure(&mut self, s: &str, size: i32) -> i32 {
         if s.is_empty() {
             return 0;
+        }
+        if let Some(n) = crate::typography::measure(s, size, self.scale) {
+            return n;
         }
         unsafe {
             let f = *self.fonts.entry((size, 0)).or_insert_with(|| {
@@ -336,6 +354,20 @@ impl Canvas {
             return;
         }
         unsafe {
+            if crate::typography::draw(
+                self.g,
+                self.bits,
+                self.w,
+                self.h,
+                s,
+                [x, y, w, h],
+                size,
+                c,
+                face,
+                align,
+            ) {
+                return;
+            }
             let f = *self.fonts.entry((size, face)).or_insert_with(|| {
                 let mut font = 0;
                 GdipCreateFont(self.families[face], size as f32, 0, 2, &mut font);
@@ -381,5 +413,71 @@ impl Drop for Canvas {
             DeleteObject(self.dib);
             DeleteDC(self.dc);
         }
+    }
+}
+#[test]
+fn partial_redraw_clips_physical_pixels() {
+    assert!(init());
+    for k in [1., 1.25, 1.5, 2.] {
+        let mut c = Canvas::new(240, 44, k);
+        c.card(0, 0, 240, 44, 0, 0xff141414);
+        let pixels = |c: &Canvas| {
+            c.flush();
+            unsafe { std::slice::from_raw_parts(c.bits.cast::<u32>(), (c.w * c.h) as usize) }
+                .to_vec()
+        };
+        let before = pixels(&c);
+        c.clip(32, 8, 64, 20);
+        c.text(
+            "Журнал изменений в настройках",
+            0,
+            0,
+            240,
+            44,
+            15,
+            0xfff3f3f3,
+            0,
+            0,
+        );
+        let after = pixels(&c);
+        let mut solid = 0;
+        for (i, (&x, &y)) in before.iter().zip(&after).enumerate() {
+            if x == y {
+                continue;
+            }
+            let (u, v) = ((i as i32 % c.w) as f32 / k, (i as i32 / c.w) as f32 / k);
+            assert!(
+                (32.0..96.0).contains(&u) && (8.0..28.0).contains(&v),
+                "{k} {u} {v}"
+            );
+            assert_eq!(y & 255, (y >> 8) & 255);
+            assert_eq!(y & 255, (y >> 16) & 255);
+            if y & 255 > 180 {
+                solid += 1;
+            }
+        }
+        assert!(solid > 40, "{solid} solid pixels at {k}");
+        assert_eq!(crate::typography::fallbacks(), 0);
+    }
+}
+#[test]
+fn separators_snap_to_whole_pixels() {
+    assert!(init());
+    for k in [0.85f32, 1., 1.25, 1.5, 2.] {
+        let c = Canvas::new(44, 64, k);
+        // Overscan the background: the outer canvas edge may itself be fractional.
+        c.card(-1, -1, 46, 66, 0, 0xff000000);
+        c.card(13, 4, 1, 52, 0, 0xffffffff);
+        c.flush();
+        let p = unsafe { std::slice::from_raw_parts(c.bits.cast::<u32>(), (c.w * c.h) as usize) };
+        let row = &p[(c.w * 14) as usize..(c.w * 15) as usize];
+        assert!(
+            row.iter().all(|&v| v == 0xff000000 || v == 0xffffffff),
+            "scale {k}: {row:x?}"
+        );
+        assert_eq!(
+            row.iter().filter(|&&v| v == 0xffffffff).count(),
+            k.round() as usize
+        );
     }
 }

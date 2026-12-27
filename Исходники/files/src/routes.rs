@@ -108,12 +108,18 @@ pub fn title(h: H, path: Option<&std::path::Path>) {
         SetWindowTextW(h, wide(&s).as_ptr());
     }
 }
+unsafe fn dock_handle() -> H {
+    for title in ["Pixel Launcher · Док", "Pixel Desktop 5.0 · Док"] {
+        let h = FindWindowW(wide("PixelDesktop.Native5").as_ptr(), wide(title).as_ptr());
+        if h != 0 {
+            return h;
+        }
+    }
+    0
+}
 pub fn progress(sender: H, phase: isize, pct: u32) {
     unsafe {
-        let h = FindWindowW(
-            wide("PixelDesktop.Native5").as_ptr(),
-            wide("Pixel Desktop 5.0 · Док").as_ptr(),
-        );
+        let h = dock_handle();
         if h != 0 {
             crate::win::PostMessageW(
                 h,
@@ -129,10 +135,7 @@ pub fn pin(sender: H, path: &std::path::Path) -> bool {
         return false;
     }
     unsafe {
-        let h = FindWindowW(
-            wide("PixelDesktop.Native5").as_ptr(),
-            wide("Pixel Desktop 5.0 · Док").as_ptr(),
-        );
+        let h = dock_handle();
         #[cfg(feature = "qa")]
         let h = if let Some(value) = std::env::var("PIXEL_CHECK_DOCK")
             .ok()

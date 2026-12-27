@@ -2,11 +2,14 @@ mod associations;
 mod bench;
 mod bridge;
 mod data;
+#[cfg(test)]
+mod dpi_tests;
 mod input;
 mod model;
 mod ops;
 mod paint;
 mod routes;
+pub mod typography;
 mod ui;
 mod watch;
 mod win;

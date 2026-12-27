@@ -336,7 +336,8 @@ impl App {
         start: Instant,
     ) -> Self {
         let readers = Readers::new(h);
-        let prefs = if test.is_some() || cfg!(feature = "qa") {
+        let isolated = test.is_some() || cfg!(feature = "qa") || (cfg!(test) && h == 0);
+        let prefs = if isolated {
             Prefs::default()
         } else {
             Prefs::load()
@@ -349,7 +350,7 @@ impl App {
             caret_drag: false,
             hint: String::new(),
             last_item: None,
-            testing: test.is_some() || cfg!(feature = "qa"),
+            testing: isolated,
             reveal: None,
             scroll_to: None,
             watcher: None,
@@ -361,7 +362,7 @@ impl App {
             prefix: String::new(),
             typed: 0,
             changing: false,
-            hotkey: test.is_none() && prefs.shortcut && crate::routes::shortcut(h, true),
+            hotkey: !isolated && prefs.shortcut && crate::routes::shortcut(h, true),
             closed: vec![],
             frames: 0,
             initial: 0.,
@@ -425,6 +426,12 @@ impl App {
             loaded: false,
             wheel: 0,
         };
+        #[cfg(test)]
+        if h == 0 {
+            a.w = r.w();
+            a.ht = r.h();
+            return a;
+        }
         a.desktop_theme();
         a.resize(r, k);
         places(a.readers.tx.clone(), h);
