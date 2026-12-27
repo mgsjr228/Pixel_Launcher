@@ -26,12 +26,12 @@ try {
         Write-Host 'Publisher initialized'
         return
     }
-    if(!$Executable){$Executable=Join-Path $root 'installer\out\Pixel Desktop.exe'}
+    if(!$Executable){$Executable=Join-Path $root 'installer\out\Pixel Launcher.exe'}
     if(!$Output){$Output=Join-Path $root 'installer\out\PixelDesktop.update'}
     $rsa.ImportCspBlob([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($key),$null,'CurrentUser'))
     if([Convert]::ToBase64String($rsa.ExportCspBlob($false)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($pub))){throw 'Publisher mismatch'}
     $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($Executable)
-    if($info.ProductName -ne 'Pixel Desktop' -or !$info.FileMajorPart){throw 'Expected a versioned Pixel Desktop executable'}
+    if($info.ProductName -ne 'Pixel Launcher' -or !$info.FileMajorPart){throw 'Expected a versioned Pixel Launcher executable'}
     $memory=[IO.MemoryStream]::new()
     $writer=[IO.BinaryWriter]::new($memory)
     $writer.Write([Text.Encoding]::ASCII.GetBytes("Pixel3U!"))
