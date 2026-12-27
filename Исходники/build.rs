@@ -27,11 +27,11 @@ BEGIN
  BEGIN
  BLOCK "040904b0"
  BEGIN
- VALUE "FileDescription", "Pixel Desktop\0"
- VALUE "ProductName", "Pixel Desktop\0"
+ VALUE "FileDescription", "Pixel Launcher\0"
+ VALUE "ProductName", "Pixel Launcher\0"
  VALUE "FileVersion", "{version}\0"
  VALUE "ProductVersion", "{version}\0"
- VALUE "OriginalFilename", "Pixel Desktop.exe\0"
+ VALUE "OriginalFilename", "Pixel Launcher.exe\0"
  END
  END
  BLOCK "VarFileInfo"

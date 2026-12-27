@@ -15,8 +15,8 @@ try {
     cargo build @options --bin pixel-desktop
     if ($LASTEXITCODE) { throw 'Launcher build failed' }
     New-Item -ItemType Directory -Force -Path bin | Out-Null
-    Copy-Item "$target\release\pixel-desktop.exe" 'bin\Pixel Desktop.exe'
-    Set-Content 'bin\Pixel.portable' -Value 'Pixel Desktop portable' -Encoding Ascii
+    Copy-Item "$target\release\pixel-desktop.exe" 'bin\Pixel Launcher.exe'
+    Set-Content 'bin\Pixel.portable' -Value 'Pixel Launcher portable' -Encoding Ascii
     Copy-Item 'assets\restore.cmd' 'bin\Вернуть панель.cmd'
     if(Test-Path 'assets\Pixel Files.cmd'){Copy-Item 'assets\Pixel Files.cmd' 'bin\Pixel Files.cmd'}
     if(Test-Path 'assets\folders.cmd'){Copy-Item 'assets\folders.cmd' 'bin\Вернуть Проводник.cmd'}
@@ -24,10 +24,10 @@ try {
         cargo build @options --features setup --bin setup
         if ($LASTEXITCODE) { throw 'Setup build failed' }
         New-Item -ItemType Directory -Force -Path installer\out | Out-Null
-        Copy-Item "$target\release\setup.exe" 'installer\out\Pixel Desktop Setup.exe'
-        Copy-Item 'bin\Pixel Desktop.exe' 'installer\out\Pixel Desktop.exe'
+        Copy-Item "$target\release\setup.exe" 'installer\out\Pixel Launcher Setup.exe'
+        Copy-Item 'bin\Pixel Launcher.exe' 'installer\out\Pixel Launcher.exe'
     }
-    Get-FileHash 'bin\Pixel Desktop.exe'
+    Get-FileHash 'bin\Pixel Launcher.exe'
 } finally {
     $env:Path=$previousPath
     $env:CARGO_ENCODED_RUSTFLAGS=$previousFlags
