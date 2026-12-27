@@ -1,7 +1,7 @@
 @echo off
 setlocal
 if not exist "%LOCALAPPDATA%\Pixel Files\Shell\active.txt" exit /b 0
-start "" /wait "%~dp0Pixel Desktop.exe" --restore-folders
+start "" /wait "%~dp0Pixel Launcher.exe" --restore-folders
 if errorlevel 1 goto failed
 exit /b 0
 :failed

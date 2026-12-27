@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0Pixel Desktop.exe" --files %*
+start "" "%~dp0Pixel Launcher.exe" --files %*
