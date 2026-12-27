@@ -165,6 +165,25 @@ impl Lease {
                 std::env::var("WINDIR").unwrap_or_default()
             ))
     }
+    fn retired(self) -> bool {
+        if pid(self.h) != self.pid {
+            return true;
+        }
+        !cfg!(feature = "qa")
+            && (!matches!(
+                class(self.h).as_str(),
+                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) || unsafe { GetShellWindow() != 0 && pid(GetShellWindow()) != self.pid })
+    }
+    fn retire(self) -> bool {
+        if !self.retired() {
+            return false;
+        }
+        if self.ours() {
+            let _ = fs::remove_file(journal());
+        }
+        true
+    }
     fn adjust(self, expand: bool) -> bool {
         if cfg!(feature = "qa") || self.bottom == self.edge {
             return true;
@@ -243,8 +262,7 @@ pub fn recover(disable: bool) -> bool {
         consent(false);
     }
     if let Some(l) = Lease::load() {
-        if !l.valid() && pid(l.h) != l.pid {
-            let _ = fs::remove_file(journal());
+        if !l.valid() && l.retire() {
             return true;
         }
         l.restore()
@@ -277,7 +295,7 @@ pub fn watch(token: u64) {
                 break;
             }
         }
-        if l.ours() {
+        if l.ours() && !l.retire() {
             log("WATCHDOG restoring");
             consent(false);
             for _ in 0..4 {
@@ -388,6 +406,10 @@ impl Guard {
         self.release();
         false
     }
+    pub fn moved_or_retired(&self, display: H) -> bool {
+        self.lease
+            .is_some_and(|l| l.retired() || unsafe { MonitorFromWindow(l.h, 0) != display })
+    }
     pub fn pulse(&mut self) -> bool {
         let Some(l) = self.lease else {
             return true;
@@ -429,7 +451,7 @@ impl Guard {
     }
     pub fn release(&mut self) {
         if let Some(l) = self.lease.take() {
-            if !l.restore() {
+            if !l.retire() && !l.restore() {
                 log("RESTORE unconfirmed");
                 consent(false);
             }

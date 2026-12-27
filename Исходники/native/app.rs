@@ -24,6 +24,8 @@ pub struct Press {
     pub opts: (i32, i32),
 }
 pub struct App {
+    pub shortcut: crate::shortcut::Listener,
+    pub finder: crate::startdata::Search,
     pub manager: crate::manager::Manager,
     pub picker: Option<Receiver<(Option<String>, bool, bool)>>,
     pub ui: Ui,
@@ -70,6 +72,9 @@ pub struct App {
     pub qa: bool,
     pub speed: u32,
     pub first: bool,
+    pub installing: bool,
+    pub retry_tray: i64,
+    saved_pins: Option<Vec<String>>,
     pub timer_sec: i64,
     pub unreadable: bool,
 }
@@ -77,12 +82,20 @@ impl App {
     pub fn new(signal: H, qa: bool) -> Self {
         register();
         let file = profile().join("Pixel.settings");
-        let first = !file.is_file();
+        let mut first = !file.is_file();
         let cfg = fs::read_to_string(file)
             .ok()
             .and_then(|s| Config::parse(&s, false));
         let unreadable = !first && cfg.is_none();
         let mut cfg = cfg.unwrap_or_default();
+        let saved_pins = read_pins(&profile());
+        if first || unreadable {
+            if let Some(pins) = &saved_pins {
+                cfg.pins = pins.clone();
+                cfg.other.push("suite=5".into());
+                first = false;
+            }
+        }
         if first {
             cfg.pins = [
                 "Microsoft.Windows.Explorer",
@@ -98,6 +111,7 @@ impl App {
         crate::suite::migrate(&mut cfg);
         let baseline = cfg.clone();
         let mut ui = Ui::new(cfg);
+        ui.apps.background_icons();
         let hwnd = std::array::from_fn(|i| {
             create(
                 TITLES[i],
@@ -118,6 +132,8 @@ impl App {
         show[DOCK] = true;
         ui.apps.scan();
         let a = Self {
+            shortcut: Default::default(),
+            finder: crate::startdata::Search::new(),
             manager: Default::default(),
             picker: None,
             ui,
@@ -167,6 +183,9 @@ impl App {
             qa,
             speed: 0,
             first,
+            installing: false,
+            retry_tray: 0,
+            saved_pins,
             timer_sec: 0,
             unreadable,
         };
@@ -207,11 +226,22 @@ impl App {
         self.dirty.fill(true);
         self.layout_at = 0;
     }
+    fn remember_pins(&mut self) {
+        if self.qa || self.unreadable || self.saved_pins.as_ref() == Some(&self.ui.cfg.pins) {
+            return;
+        }
+        if write_pins(&profile(), &self.ui.cfg.pins).is_ok() {
+            self.saved_pins = Some(self.ui.cfg.pins.clone());
+        } else {
+            self.toast("Не удалось записать резервную копию значков");
+        }
+    }
     pub fn save(&mut self) {
         self.save_at = 0;
         if self.qa || self.unreadable {
             return;
         }
+        self.remember_pins();
         let path = profile().join("Pixel.settings");
         if write(&path, self.ui.cfg.serialize(false).as_bytes()).is_err() {
             self.toast("Не удалось сохранить настройки");
@@ -220,6 +250,11 @@ impl App {
         }
     }
     pub fn changed(&mut self, key: &str) {
+        if key == "PinnedFirst" {
+            // A user edit before AppsFolder completes supersedes first-run pin lookup.
+            self.first = false;
+        }
+        self.start_options(key);
         self.save_at = time() + 300;
         self.dirty.fill(true);
         if matches!(
@@ -231,10 +266,13 @@ impl App {
         if matches!(key, "PinnedFirst" | "Columns" | "all") {
             self.ui.filter();
         }
-        if key == "Level" && self.ui.cfg.on("Level") {
+        if matches!(key, "PinnedFirst" | "all") {
+            self.save();
+        }
+        if matches!(key, "Level" | "all") && self.ui.cfg.on("Level") {
             let _ = self.send.send(Request::Light(None));
         }
-        if key == "Motion" && !self.moving() {
+        if matches!(key, "Motion" | "all") && !self.moving() {
             for i in 0..COUNT {
                 self.anim[i].set(self.show[i], time(), 0);
             }
@@ -248,6 +286,14 @@ impl App {
             return;
         }
         self.show[i] = v;
+        if i == SHADE && !v {
+            self.ui.tile_flow = Default::default();
+        }
+        if i == START && !v {
+            self.ui.startup.wheel.clear();
+            self.finder.submit(String::new(), vec![], false);
+            self.ui.startup.drop_hint = None;
+        }
         if i < 3 || i == HUB {
             let ms = if !self.moving() {
                 0
@@ -306,6 +352,7 @@ impl App {
         if i == START {
             self.set(SHADE, false);
             self.ui.query.clear();
+            self.start_open();
             self.ui.filter();
             self.set(DOCK, true);
         }
@@ -326,6 +373,9 @@ impl App {
             }
         }
         if i == OPTIONS {
+            if !self.qa {
+                self.ui.login = crate::login::Startup::current().is_ok_and(|s| s.enabled());
+            }
             self.dismiss();
             if !self.show[i] {
                 self.baseline = self.ui.cfg.clone();
@@ -355,6 +405,8 @@ impl App {
     }
     pub fn menu(&mut self, id: &str, p: Pt) {
         self.ui.at = p;
+        self.ui.startup.menu_key = None;
+        self.ui.startup.menu_start = self.show[START];
         self.ui.menu_id = id.into();
         self.open(MENU, true);
     }
@@ -363,8 +415,14 @@ impl App {
             CAP => self.ui.capsule(),
             HUB => self.ui.hub_frame(),
             BOARD => self.ui.board(),
-            DOCK => self.ui.dock(),
-            SHADE => self.ui.shade(),
+            DOCK => {
+                self.ui.dock_flow.animate = self.moving();
+                self.ui.dock()
+            }
+            SHADE => {
+                self.ui.tile_flow.animate = self.moving();
+                self.ui.shade()
+            }
             START => self.ui.start(),
             BAR => self.ui.bar(),
             CLOCK => self.ui.clock(),
@@ -375,6 +433,15 @@ impl App {
         }
     }
     pub fn render(&mut self, now: i64) {
+        if self.show[START] && self.ui.startup.wheel.running() {
+            let max = self.frame[START].as_ref().map_or(0, |f| f.scroll);
+            let animate = self.moving();
+            let pos = self.ui.startup.wheel.advance(now, max, animate);
+            if self.ui.scroll[START] != pos {
+                self.ui.scroll[START] = pos;
+                self.dirty[START] = true;
+            }
+        }
         for i in [
             CLOCK, BOARD, BAR, CAP, DOCK, OPTIONS, START, SHADE, HUB, CHOICE, MENU, TIP,
         ] {
@@ -396,7 +463,11 @@ impl App {
                 if i == CHOICE {
                     self.clear_thumbs();
                 }
-                let mut f = self.draw(i);
+                let mut f = if i == START {
+                    self.ui.start_with(self.frame[START].take())
+                } else {
+                    self.draw(i)
+                };
                 if matches!(i, OPTIONS | SHADE) && self.ui.scroll[i] > f.scroll {
                     self.ui.scroll[i] = f.scroll;
                     f = self.draw(i);
@@ -481,7 +552,12 @@ impl App {
         COUNT
     }
     fn hover(&mut self, p: Pt, i: usize, now: i64) {
-        let act = self.hit(i, p).map(|a| a.a).unwrap_or(Act::None);
+        let act = if i == START && self.ui.startup.wheel.running() {
+            self.hovered_at = now;
+            Act::None
+        } else {
+            self.hit(i, p).map(|a| a.a).unwrap_or(Act::None)
+        };
         if i != self.hover_panel || act != self.ui.hover {
             for k in [self.hover_panel, i] {
                 if k < COUNT {
@@ -546,7 +622,7 @@ impl App {
                 } else {
                     0.94
                 }
-            } else if Some(id) == hovered.as_ref() {
+            } else if pressed.is_none() && Some(id) == hovered.as_ref() {
                 1. + amount
             } else {
                 1.
@@ -662,6 +738,22 @@ impl App {
     }
     fn poll(&mut self, now: i64) {
         self.check_file();
+        self.poll_start();
+        let icons = self.ui.apps.receive_icons();
+        if !icons.is_empty() {
+            if self.show[START] {
+                self.dirty[START] = true;
+            }
+            if icons
+                .iter()
+                .any(|id| self.ui.cfg.pins.contains(id) || self.ui.apps.running.contains(id))
+            {
+                self.dirty[DOCK] = true;
+                self.dirty[HUB] = true;
+                self.dirty[CHOICE] = true;
+            }
+            self.dirty[MENU] = true;
+        }
         if self.signal != 0 && unsafe { WaitForSingleObject(self.signal, 0) } == 0 {
             self.open(OPTIONS, true);
         }
@@ -698,14 +790,23 @@ impl App {
                         self.first = false;
                         self.save_at = now + 300;
                     }
+                    self.remember_pins();
                     self.ui.apps.scan();
+                    self.got_apps();
+                    let scroll = self.ui.scroll[START];
                     self.ui.filter();
+                    if self.show[START] {
+                        self.ui.scroll[START] = scroll;
+                    }
                 })
                 .is_ok()
         {
             self.dirty.fill(true);
         }
-        if now >= self.refresh && self.drag.is_none() {
+        if now >= self.refresh
+            && self.drag.is_none()
+            && (!self.ui.startup.wheel.running() || now - self.refresh > 1800)
+        {
             self.refresh = now + if self.fullscreen { 1400 } else { 850 };
             if self.ui.apps.scan() {
                 self.dirty[HUB] = true;
@@ -752,9 +853,32 @@ impl App {
                     });
             self.set(BAR, !full && !self.ui.cfg.on("HideBar") && !bar_blocked);
             self.set(CLOCK, !full && self.ui.cfg.on("Clock"));
-            if self.tray.active() && !self.tray.pulse() {
+            if self.tray.active() && self.tray.moved_or_retired(self.monitor_id()) {
+                self.tray.release();
                 self.ui.tray = false;
+                self.retry_tray = now + 1600;
                 self.sync();
+            } else if self.tray.active() && !self.tray.pulse() {
+                self.ui.tray = false;
+                self.retry_tray = 0;
+                self.sync();
+            }
+            if !self.qa && self.retry_tray > 0 && now >= self.retry_tray && !full {
+                self.retry_tray = 0;
+                if shell::enabled() {
+                    self.sync();
+                    if unsafe { GetShellWindow() } == 0 {
+                        self.retry_tray = now + 3500;
+                    } else if visible(self.hwnd[DOCK]) {
+                        self.ui.tray = self.tray.start(self.monitor_id());
+                        self.sync();
+                        if !self.ui.tray {
+                            self.toast("Панель Windows оставлена на месте");
+                        }
+                    } else {
+                        self.retry_tray = now + 1800;
+                    }
+                }
             }
             if !self.qa && self.ui.channel.poll() {
                 self.dirty[OPTIONS] = true;
@@ -777,6 +901,14 @@ impl App {
             let active = foreground();
             if !self.qa && active != 0 && !self.hwnd.contains(&active) && self.drag.is_none() {
                 if self.show[START]
+                    && self.ui.startup.retry_focus
+                    && now - self.ui.startup.last_shown < 350
+                    && !key(1)
+                    && !key(2)
+                {
+                    self.ui.startup.retry_focus = false;
+                    self.focus = Some(START);
+                } else if self.show[START]
                     || self.show[MENU]
                     || self.show[CHOICE]
                     || self.show[SHADE] && (!self.from_edge || active != self.prev_fg)
@@ -785,7 +917,9 @@ impl App {
                 }
             }
         }
-        if now - self.timer_sec >= 1000 {
+        if now - self.timer_sec >= 1000
+            && (!self.ui.startup.wheel.running() || now - self.timer_sec > 2600)
+        {
             self.timer_sec = now;
             self.hub_second(now);
             self.dirty[BAR] = true;
@@ -851,6 +985,12 @@ impl App {
             }
             self.dirty[SHADE] = true;
         }
+        if self.show[DOCK] && self.ui.dock_flow.active {
+            self.dirty[DOCK] = true;
+        }
+        if self.show[SHADE] && self.ui.editing && self.ui.tile_flow.active {
+            self.dirty[SHADE] = true;
+        }
         if self.show[SHADE] && now - self.last_wave >= 32 {
             let wave = self.moving()
                 && self.ui.cfg.on("Wave")
@@ -887,9 +1027,12 @@ impl App {
             self.save();
         }
         self.render(now);
-        let active = self.drag.is_some()
+        let active = (self.show[SHADE] && self.ui.editing && self.ui.tile_flow.active)
+            || self.ui.startup.wheel.running()
+            || self.drag.is_some()
             || self.anim.iter().any(|a| a.running(now))
             || self.ui.active_switch.is_some()
+            || (self.show[DOCK] && self.ui.dock_flow.active)
             || !self.ui.scales.is_empty();
         let ms = if active {
             15
@@ -904,20 +1047,52 @@ impl App {
         }
         self.last_tick = now;
     }
+    pub fn set_login(&mut self, on: bool) -> bool {
+        let link = if self.qa {
+            std::env::current_exe()
+                .map(|p| crate::login::Startup::in_dir(profile().join("Startup"), p))
+        } else {
+            crate::login::Startup::current()
+        };
+        let ok = link.is_ok_and(|s| s.set(on).is_ok() && s.enabled() == on);
+        if ok {
+            self.ui.login = on;
+        } else {
+            self.toast("Не удалось изменить ярлык автозапуска");
+        }
+        self.dirty[OPTIONS] = true;
+        ok
+    }
     pub fn start(&mut self, options: bool) {
         self.sync();
+        self.shortcut_settings();
         self.render(time());
         if self.close {
             return;
         }
-        if !self.qa && shell::enabled() && visible(self.hwnd[DOCK]) {
-            self.ui.tray = self.tray.start(self.monitor_id());
-            self.sync();
-            if !self.ui.tray {
-                self.toast("Не удалось скрыть панель Windows");
+        if !self.qa && !self.first {
+            self.remember_pins();
+        }
+        if !self.qa && visible(self.hwnd[DOCK]) {
+            if self.installing {
+                self.set_login(true);
+                self.save();
+            }
+            if self.installing || shell::enabled() {
+                self.ui.tray = self.tray.start(self.monitor_id());
+                self.sync();
+                if self.ui.tray && self.installing {
+                    shell::consent(true);
+                }
+                if !self.ui.tray {
+                    if shell::enabled() {
+                        self.retry_tray = time() + 2500;
+                    }
+                    self.toast("Панель Windows оставлена на месте");
+                }
             }
         }
-        if options || self.first {
+        if options {
             self.open(OPTIONS, true);
         }
         if self.unreadable {

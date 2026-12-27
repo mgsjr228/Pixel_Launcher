@@ -131,11 +131,20 @@ extern "system" {
     fn GetObjectW(h: H, size: i32, buf: *mut i32) -> i32;
     fn DeleteObject(h: H) -> i32;
 }
-pub fn icon(path: &str, dc: H) -> Option<Image> {
+pub fn icon(path: &str, dc: H, request: i32) -> Option<Image> {
     unsafe {
         let it: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None).ok()?;
-        let img = it.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF(5)).ok()?.0 as H;
+        let img = it
+            .GetImage(
+                SIZE {
+                    cx: request,
+                    cy: request,
+                },
+                SIIGBF(4),
+            )
+            .ok()?
+            .0 as H;
         let mut hdr = [0i32; 12];
         GetObjectW(img, 32, hdr.as_mut_ptr());
         let (w, h) = (hdr[1], hdr[2]);
@@ -162,6 +171,134 @@ pub fn icon(path: &str, dc: H) -> Option<Image> {
         out
     }
 }
+
+// Only the worker owns the COM objects and the DC used to query the shell.
+// Never make the window thread wait for a slow icon provider. At most two
+// workers, 96 pending IDs, and eight completed bitmaps waiting for the UI.
+struct IconJob {
+    id: String,
+    launch: String,
+    target: String,
+    size: i32,
+    serial: u64,
+}
+#[derive(Default)]
+struct Inbox {
+    jobs: Vec<IconJob>,
+    quit: bool,
+}
+type Work = std::sync::Arc<(std::sync::Mutex<Inbox>, std::sync::Condvar)>;
+struct Loaders {
+    work: Work,
+    rx: std::sync::mpsc::Receiver<(IconJob, Option<Image>)>,
+    pending: HashMap<String, u64>,
+    serial: u64,
+}
+impl Loaders {
+    fn new() -> Self {
+        let work = Work::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for _ in 0..2 {
+            let tx = tx.clone();
+            let work = work.clone();
+            let _ = std::thread::Builder::new()
+                .name("Pixel icons".into())
+                .spawn(move || {
+                    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                    let dc = unsafe { windows::Win32::Graphics::Gdi::CreateCompatibleDC(None) };
+                    if !dc.0.is_null() {
+                        loop {
+                            let job = {
+                                let mut v = work.0.lock().unwrap();
+                                while !v.quit && v.jobs.is_empty() {
+                                    v = work.1.wait(v).unwrap();
+                                }
+                                if v.quit {
+                                    break;
+                                }
+                                v.jobs.pop().unwrap()
+                            };
+                            let bmp = load_icon(&job.launch, &job.target, dc.0 as H, job.size);
+                            if tx.send((job, bmp)).is_err() {
+                                break;
+                            }
+                        }
+                        unsafe {
+                            let _ = windows::Win32::Graphics::Gdi::DeleteDC(dc);
+                        }
+                    }
+                    if init {
+                        unsafe {
+                            CoUninitialize();
+                        }
+                    }
+                });
+        }
+        Self {
+            work,
+            rx,
+            pending: HashMap::new(),
+            serial: 0,
+        }
+    }
+    fn queue(&mut self, e: &Entry, size: i32, prefetch: bool) {
+        if self.pending.contains_key(&e.id) {
+            return;
+        }
+        let mut inbox = self.work.0.lock().unwrap();
+        if inbox.jobs.len() >= 80 {
+            if prefetch {
+                return;
+            }
+            let old = inbox.jobs.remove(0);
+            self.pending.remove(&old.id);
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.pending.insert(e.id.clone(), self.serial);
+        let job = IconJob {
+            id: e.id.clone(),
+            launch: e.launch.clone(),
+            target: e.target.clone(),
+            size,
+            serial: self.serial,
+        };
+        if prefetch {
+            inbox.jobs.insert(0, job)
+        } else {
+            inbox.jobs.push(job)
+        }
+        self.work.1.notify_one();
+    }
+    fn invalidate(&mut self) {
+        self.pending.clear();
+        self.work.0.lock().unwrap().jobs.clear();
+    }
+}
+impl Drop for Loaders {
+    fn drop(&mut self) {
+        self.work.0.lock().unwrap().quit = true;
+        self.work.1.notify_all();
+    }
+}
+fn load_icon(launch: &str, target: &str, dc: H, size: i32) -> Option<Image> {
+    icon(launch, dc, size).or_else(|| {
+        if target.is_empty() || launch == target {
+            None
+        } else {
+            icon(target, dc, size)
+        }
+    })
+}
+fn icon_size(need: i32) -> i32 {
+    if need <= 64 {
+        64
+    } else if need <= 128 {
+        128
+    } else {
+        256
+    }
+}
+
 thread_local! {static FOUND:RefCell<Vec<Win>>=const{RefCell::new(Vec::new())};}
 unsafe extern "system" fn collect(h: H, pid: u32, title: *const u16) {
     let title = PCWSTR(title).to_string().unwrap_or_default();
@@ -174,12 +311,93 @@ pub struct Apps {
     pub running: Vec<String>,
     pub fg: H,
     cache: HashMap<H, (u32, String)>,
-    icons: HashMap<String, Option<Image>>,
+    loaders: Option<Loaders>,
+    icons: HashMap<String, (i32, Option<Image>, u64)>,
+    stamp: u64,
+    bytes: usize,
 }
 impl Apps {
+    pub fn background_icons(&mut self) {
+        self.loaders = Some(Loaders::new());
+    }
+    pub fn prefetch(&mut self, id: &str, dim: i32) {
+        if let Some(w) = &mut self.loaders {
+            let size = icon_size(dim);
+            if self.icons.get(id).is_none_or(|i| i.0 < size) && id != crate::suite::FILES {
+                if let Some(e) = self.entries.get(id) {
+                    w.queue(e, size, true);
+                }
+            }
+        }
+    }
+    pub fn receive_icons(&mut self) -> Vec<String> {
+        let mut changed = Vec::new();
+        for _ in 0..8 {
+            let Some(w) = &mut self.loaders else { break };
+            let Ok((job, icon)) = w.rx.try_recv() else {
+                break;
+            };
+            if w.pending.get(&job.id) != Some(&job.serial) {
+                continue;
+            }
+            w.pending.remove(&job.id);
+            self.cache_icon(&job.id, job.size, icon);
+            changed.push(job.id);
+        }
+        changed
+    }
+    fn cache_icon(&mut self, id: &str, request: i32, fresh: Option<Image>) {
+        self.stamp = self.stamp.wrapping_add(1);
+        let entry = self.icons.entry(id.into()).or_insert((0, None, 0));
+        entry.2 = self.stamp;
+        if entry.0 >= request {
+            return;
+        }
+        if let Some(i) = fresh {
+            self.bytes += i.2;
+            if let Some(old) = entry.1.replace(i) {
+                self.bytes -= old.2;
+            }
+        }
+        entry.0 = request;
+        while self.icons.len() > 128 || self.bytes > 8 * 1024 * 1024 {
+            let Some(victim) = self
+                .icons
+                .iter()
+                .filter(|(k, _)| k.as_str() != id)
+                .min_by_key(|(_, v)| v.2)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, Some(img), _)) = self.icons.remove(&victim) {
+                self.bytes -= img.2;
+            }
+        }
+    }
+    #[cfg(feature = "qa")]
+    pub fn pending_icons(&self) -> usize {
+        self.loaders.as_ref().map_or(0, |v| v.pending.len())
+    }
+
     pub fn add(&mut self, items: Vec<Entry>) {
         self.cache.clear();
-        self.icons.clear();
+        if let Some(w) = &mut self.loaders {
+            w.invalidate();
+        }
+        // Preserve unchanged decoded icons across the periodic catalog refresh.
+        for item in &items {
+            if self
+                .entries
+                .get(&item.id)
+                .is_none_or(|v| v.launch != item.launch || v.target != item.target)
+                || self.icons.get(&item.id).is_some_and(|i| i.1.is_none())
+            {
+                if let Some((_, Some(img), _)) = self.icons.remove(&item.id) {
+                    self.bytes -= img.2;
+                }
+            }
+        }
         self.catalog.clear();
         for e in items {
             if !self.catalog.contains(&e.id) {
@@ -199,7 +417,15 @@ impl Apps {
             .catalog
             .iter()
             .filter(|id| {
-                self.entries[*id].name.to_lowercase().contains(&q) || id.to_lowercase().contains(&q)
+                let e = &self.entries[*id];
+                if q.is_empty() {
+                    return !e.is_system();
+                }
+                e.name.to_lowercase().contains(&q)
+                    || id.to_lowercase().contains(&q)
+                    || std::path::Path::new(&e.target)
+                        .file_stem()
+                        .is_some_and(|v| v.to_string_lossy().to_lowercase().contains(&q))
             })
             .cloned()
             .collect();
@@ -213,6 +439,10 @@ impl Apps {
                 },
             )
         });
+        if q.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            items.retain(|v| seen.insert(self.entries[v].name.trim().to_lowercase()));
+        }
         items
     }
     fn identify(&mut self, w: &Win) -> String {
@@ -423,11 +653,29 @@ impl Apps {
                 return;
             }
         }
-        let image = self
-            .icons
-            .entry(id.into())
-            .or_insert_with(|| icon(&e.launch, c.dc).or_else(|| icon(&e.target, c.dc)));
         let dim = (s * [0.68, 0.72, 1.][style as usize]).round() as i32;
+        // Retain one source per app. Reducing the icon for a hover transition
+        // must never downsample the cached source or trigger another lookup.
+        let need = (dim as f32 * c.scale * 1.12).ceil() as i32;
+        let request = icon_size(need);
+        self.stamp = self.stamp.wrapping_add(1);
+        let missing = match self.icons.get_mut(id) {
+            Some(i) => {
+                i.2 = self.stamp;
+                i.0 < request
+            }
+            None => true,
+        };
+        if missing {
+            if let Some(w) = &mut self.loaders {
+                w.queue(e, request, false);
+            } else {
+                // Off-line snapshot mode, before the UI loop exists.
+                let fresh = load_icon(&e.launch, &e.target, c.dc, request);
+                self.cache_icon(id, request, fresh);
+            }
+        }
+        let image = self.icons.get(id).and_then(|i| i.1.as_ref());
         if let Some(i) = image {
             let dim = if i.1 && dim >= 26 {
                 c.card(x - dim / 2, y - dim / 2, dim, dim, dim / 2, 0xff4b3d57);
@@ -438,7 +686,7 @@ impl Apps {
             c.image(i, x - dim / 2, y - dim / 2, dim, dim);
         } else {
             c.text(
-                &e.name.chars().take(1).collect::<String>(),
+                &self.entries[id].name.chars().take(1).collect::<String>(),
                 x - d / 2,
                 y - d / 2,
                 d,
@@ -458,4 +706,159 @@ fn legacy_hash(id: &str) -> usize {
         *h = h.wrapping_mul(33) ^ ch as i32;
     }
     (a.wrapping_add(b.wrapping_mul(1566083941)) as usize) & 0x7fffffff
+}
+fn system_id(id: &str, target: &str, name: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    if id.starts_with("dir|") || id.starts_with("web|") || id.starts_with("group|") {
+        return false;
+    }
+    // Help pages, readmes, installers and auxiliary Start shortcuts are
+    // still searchable by their names and IDs.
+    if !id.starts_with("doc|") {
+        let title = name.to_lowercase();
+        if [".url", ".chm", ".htm", ".html", ".pdf", ".rtf", ".txt"]
+            .iter()
+            .any(|v| id.ends_with(v) || target.to_ascii_lowercase().ends_with(v))
+            || [
+                "documentation for ",
+                "uninstall ",
+                "удалить ",
+                "деинсталляция ",
+                "деинсталлировать ",
+                "installation notes",
+                "sample desktop apps",
+                "sample uwp apps",
+                "tools for ",
+                "readme",
+                "release notes",
+            ]
+            .iter()
+            .any(|v| title.starts_with(v))
+            || matches!(
+                title.as_str(),
+                "get help" | "homepage" | "more..." | "more…" | "documentation"
+            )
+        {
+            return true;
+        }
+    }
+    let prefix = id.split('_').next().unwrap_or_default();
+    // The user wants all Microsoft app IDs (including generated third-party
+    // IDs) discoverable through search only. Do not change dock membership.
+    if id.starts_with("microsoft")
+        || id.starts_with("msedge.")
+        || id.starts_with("windows.")
+        || id.contains("_cw5n1h2txyewy!")
+        || id.contains("_8wekyb3d8bbwe!")
+        || matches!(
+            prefix,
+            "msedge" | "windows" | "clipchamp.clipchamp" | "msteams"
+        )
+    {
+        return true;
+    }
+    if [
+        "{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}",
+        "{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}",
+        "{f38bf404-1d43-42f2-9305-67de0b28fc23}",
+        "{a77f5d77-2e2b-44c3-a6a2-aba601054a51}\\system tools",
+    ]
+    .iter()
+    .any(|v| id.starts_with(v))
+    {
+        return true;
+    }
+    static WINDOWS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let root = WINDOWS.get_or_init(|| {
+        std::env::var("WINDIR")
+            .unwrap_or_else(|_| "C:\\Windows".into())
+            .to_lowercase()
+            + "\\"
+    });
+    if id.strip_prefix("doc|").unwrap_or(&id).starts_with(root)
+        || target.to_lowercase().starts_with(root)
+    {
+        return true;
+    }
+    matches!(
+        name.to_lowercase().as_str(),
+        "диспетчер задач"
+            | "task manager"
+            | "просмотр событий"
+            | "event viewer"
+            | "планировщик задач"
+            | "task scheduler"
+            | "управление компьютером"
+            | "computer management"
+            | "монитор ресурсов"
+            | "resource monitor"
+            | "системный монитор"
+            | "performance monitor"
+            | "локальная политика безопасности"
+            | "local security policy"
+            | "редактор реестра"
+            | "registry editor"
+            | "службы"
+            | "services"
+            | "управление дисками"
+            | "disk management"
+            | "очистка диска"
+            | "disk cleanup"
+            | "техническая поддержка"
+            | "диспетчер устройств"
+            | "device manager"
+            | "windows tools"
+            | "безопасность windows"
+            | "редактор локальной групповой политики"
+            | "панель управления"
+            | "control panel"
+            | "командная строка"
+            | "command prompt"
+            | "просмотрщик xps"
+            | "таблица символов"
+            | "выполнить"
+            | "удаленный рабочий стол"
+    )
+}
+pub fn builtin(id: &str) -> bool {
+    system_id(id, "", "")
+}
+impl Entry {
+    pub fn is_system(&self) -> bool {
+        system_id(&self.id, &self.target, &self.name)
+    }
+}
+impl Apps {
+    pub fn system(&self, id: &str) -> bool {
+        self.entries
+            .get(id)
+            .map_or_else(|| builtin(id), Entry::is_system)
+    }
+}
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    #[test]
+    fn system_apps_only_on_nonblank_search() {
+        let mut a = Apps::default();
+        a.add(vec![
+            Entry::new(
+                "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                "Калькулятор",
+                "",
+                "",
+            ),
+            Entry::new("Microsoft.VisualStudioCode", "Code", "", ""),
+            Entry::new("Microsoft.AutoGenerated.{0}", "Диспетчер задач", "", ""),
+            Entry::new("Pixel.Files", "Pixel Files", "", ""),
+            Entry::new("sys", "Cmd", r"C:\Windows\System32\cmd.exe", ""),
+        ]);
+        assert_eq!(a.search("", &[], false), ["Pixel.Files"]);
+        assert_eq!(a.search("    ", &[], true).len(), 1);
+        assert_eq!(a.search("кальк", &[], false).len(), 1);
+        assert_eq!(a.search("cmd", &[], false), ["sys"]);
+        assert!(builtin("Microsoft.AutoGenerated.{1234}"));
+        assert_eq!(a.search("Code", &[], false), ["Microsoft.VisualStudioCode"]);
+        assert!(builtin("Microsoft.Paint_8wekyb3d8bbwe!App"));
+    }
 }

@@ -15,6 +15,7 @@ impl App {
     fn cancel_drag(&mut self) {
         if let Some(d) = self.drag.take() {
             if matches!(d.hit.a, Act::Drag(..)) {
+                self.ui.tile_flow.held = None;
                 self.ui.cfg.layout = d.original;
                 self.dirty[SHADE] = true;
             }
@@ -24,6 +25,8 @@ impl App {
         }
         self.ui.pressed = Act::None;
         self.ui.insert = None;
+        self.ui.startup.drop_hint = None;
+        self.dirty[START] = true;
         self.dragged = false;
         self.dirty[DOCK] = true;
     }
@@ -42,6 +45,14 @@ impl App {
         let delta = dx.abs().max(dy.abs());
         let r = d.hit.r;
         match d.hit.a {
+            Act::StartOp(crate::start::Action::Scroll) => {
+                let y = f.local(p).1;
+                let next = crate::start::drag_offset(f.scroll, d.opts.0, y);
+                if self.ui.scroll[START] != next {
+                    self.ui.scroll[START] = next;
+                    self.dirty[START] = true;
+                }
+            }
             Act::BoardDrag(resize) => {
                 if delta > 3 || self.dragged {
                     self.dragged = true;
@@ -85,34 +96,43 @@ impl App {
                 self.dirty[OPTIONS] = true;
             }
             Act::Dock(_) | Act::Launch(_) if d.panel == DOCK || d.panel == START => {
-                if self.gesture(&d, now) && delta >= 5 {
+                if self.gesture(&d, now) && (delta >= 5 || self.dragged) {
                     self.dragged = true;
+                    if let Act::Launch(ref id) = d.hit.a {
+                        let hint = self.start_drag(p, id);
+                        if self.ui.startup.drop_hint != hint {
+                            self.ui.startup.drop_hint = hint;
+                            self.dirty[START] = true;
+                        }
+                    }
                     if let Some(dock) = &self.frame[DOCK] {
                         let (x, y) = dock.local(p);
-                        self.ui.insert = if (0..90).contains(&y)
+                        let next = if (0..90).contains(&y)
                             && (0..dock.c.w).contains(&(sc(x, dock.k)))
                         {
                             let pitch = 42 + self.ui.cfg.p("Space");
+                            let dx = (x - self.ui.dock_flow.origin).max(0);
+                            let internal =
+                                matches!(&d.hit.a,Act::Dock(id) if self.ui.cfg.pins.contains(id));
+                            let bias = if internal { 0 } else { pitch / 2 };
                             Some(
-                                (self.ui.offset + ((x - 45 - pitch / 2) / pitch).max(0) as usize)
+                                (self.ui.offset + ((dx + bias) / pitch) as usize)
                                     .min(self.ui.cfg.pins.len()),
                             )
                         } else {
                             None
                         };
-                        self.dirty[DOCK] = true;
+                        if self.ui.insert != next {
+                            self.ui.insert = next;
+                            self.dirty[DOCK] = true;
+                        }
                     }
-                } else if delta < 5 && now - d.start >= 550 && matches!(d.hit.a, Act::Dock(_)) {
-                    let Act::Dock(id) = d.hit.a else {
-                        return;
-                    };
-                    self.cancel_drag();
-                    self.menu(&id, p);
                 }
             }
             Act::Drag(pick, resize) => {
                 self.ui.chosen = pick;
-                if delta < 3 {
+                if delta < 3 && self.ui.cfg.layout == d.original && self.ui.tile_flow.held.is_none()
+                {
                     return;
                 }
                 let Some(mut tiles) = parse_tiles(&d.original) else {
@@ -123,8 +143,18 @@ impl App {
                 }
                 let (k, _, _, height) = self.ui.edit_dims();
                 let k = f.k * k;
-                let dc = (dx as f32 / (84. * k)).round() as i32;
-                let dr = (dy as f32 / (height as f32 * k)).round() as i32;
+                let fx = if !resize || d.opts.0 != 0 {
+                    dx as f32 / (84. * k)
+                } else {
+                    0.
+                };
+                let fy = if !resize || d.opts.1 != 0 {
+                    dy as f32 / (height as f32 * k)
+                } else {
+                    0.
+                };
+                let dc = fx.round() as i32;
+                let dr = fy.round() as i32;
                 for ((_, t), n) in tiles.iter_mut().zip(&d.pos) {
                     t.at = *n;
                 }
@@ -132,6 +162,15 @@ impl App {
                 let mut cx = target.at % 4;
                 let mut cy = target.at / 4;
                 if resize {
+                    let held = Some((
+                        pick,
+                        (target.w as f32 + fx).clamp(1., 4.),
+                        (target.h as f32 + fy).clamp(1., 2.),
+                    ));
+                    if self.ui.tile_flow.held != held {
+                        self.ui.tile_flow.held = held;
+                        self.dirty[SHADE] = true;
+                    }
                     target.w = (target.w + dc).clamp(1, 4);
                     target.h = (target.h + dr).clamp(1, 2);
                 } else {
@@ -149,10 +188,26 @@ impl App {
                 }
                 target.at = 4 * cy + cx;
                 let list = tiles.iter().map(|i| i.1).collect::<Vec<_>>();
-                if let Some(pos) = layout::arrange(&list, self.ui.slots, pick as i32, target) {
+                let before = tiles[pick].1;
+                if target.at == before.at && target.w == before.w && target.h == before.h {
+                    if self.ui.cfg.layout != d.original {
+                        self.ui.cfg.layout = d.original;
+                        self.dirty[SHADE] = true;
+                    }
+                    return;
+                }
+                let placement = if resize {
+                    layout::resize(&list, self.ui.slots, pick, target)
+                } else {
+                    layout::arrange(&list, self.ui.slots, pick as i32, target)
+                };
+                if let Some(pos) = placement {
                     tiles[pick].1 = target;
-                    self.ui.cfg.layout = encode(&tiles, &pos);
-                    self.dirty[SHADE] = true;
+                    let next = encode(&tiles, &pos);
+                    if next != self.ui.cfg.layout {
+                        self.ui.cfg.layout = next;
+                        self.dirty[SHADE] = true;
+                    }
                 }
             }
             _ => {}
@@ -198,7 +253,19 @@ impl App {
             fg
         };
         let f = self.frame[i].as_ref().unwrap();
-        let opts = (f.x, f.y);
+        let opts = if matches!(hit.a, Act::StartOp(crate::start::Action::Scroll)) {
+            (
+                crate::start::drag_anchor(f.scroll, self.ui.scroll[START], f.local(p).1),
+                0,
+            )
+        } else if matches!(hit.a, Act::Drag(_, true)) {
+            (
+                i32::from(hit.r.h() + 2 >= hit.r.w()),
+                i32::from(hit.r.w() + 2 >= hit.r.h()),
+            )
+        } else {
+            (f.x, f.y)
+        };
         let pos = if matches!(hit.a, Act::Drag(..)) {
             self.ui.positions()
         } else {
@@ -235,7 +302,20 @@ impl App {
         self.ui.pressed = Act::None;
         self.dirty[i] = true;
         if self.dragged {
-            if let (Act::Dock(id) | Act::Launch(id), Some(at)) = (d.hit.a, self.ui.insert.take()) {
+            if let (Act::Launch(id), Some((dest, join, after))) =
+                (&d.hit.a, self.ui.startup.drop_hint.take())
+            {
+                self.ui.startup.book.drop_at(id, &dest, join, after);
+                self.ui.insert = None;
+                self.store_start();
+                self.ui.filter();
+                self.dirty[START] = true;
+            } else if matches!(&d.hit.a,Act::Launch(id) if id.starts_with("group|")||id.starts_with("web|")||id.starts_with("doc|"))
+            {
+                self.ui.insert = None;
+            } else if let (Act::Dock(id) | Act::Launch(id), Some(at)) =
+                (d.hit.a, self.ui.insert.take())
+            {
                 let pins = &mut self.ui.cfg.pins;
                 pins.retain(|k| k != &id);
                 pins.insert(at.min(pins.len()), id);
@@ -247,7 +327,13 @@ impl App {
             return;
         }
         match d.hit.a {
+            Act::Dock(ref id)
+                if time() - d.start >= 550 && self.hit(i, p).is_some_and(|v| v.a == d.hit.a) =>
+            {
+                self.menu(id, p)
+            }
             Act::Drag(..) => {
+                self.ui.tile_flow.held = None;
                 if self.ui.cfg.layout != d.original {
                     self.ui.undo.push(d.original);
                     self.changed("layout");
@@ -320,7 +406,35 @@ impl App {
         self.open(CHOICE, true);
     }
     fn launch(&mut self, id: &str) {
+        if self.ui.startup.book.groups.contains_key(id) {
+            self.start_action(
+                crate::start::Action::Page(crate::start::Page::Group(id.into())),
+                cursor(),
+            );
+            return;
+        }
+        if let Some(url) = id.strip_prefix("web|") {
+            self.dismiss();
+            if !crate::startdata::web(url) || !shell(url) {
+                self.toast("Не удалось открыть сайт");
+            }
+            return;
+        }
+        if let Some(file) = id.strip_prefix("doc|") {
+            self.dismiss();
+            if !std::path::Path::new(file).is_absolute() || !shell(file) {
+                self.toast("Не удалось открыть файл");
+            }
+            return;
+        }
+        if let Some(path) = id.strip_prefix("dir|") {
+            if !std::path::Path::new(path).is_absolute() {
+                return;
+            }
+            self.ui.apps.ensure(id);
+        }
         if id == crate::suite::FILES {
+            self.record_launch(id);
             self.launch_files(0, None);
             return;
         }
@@ -342,6 +456,8 @@ impl App {
                     || path.is_file() && target.to_lowercase().ends_with(".exe"));
         if !allowed || !shell(target) {
             self.toast("Не удалось запустить приложение");
+        } else {
+            self.record_launch(id);
         }
     }
     fn page(&mut self, i: usize, delta: i32) {
@@ -362,6 +478,11 @@ impl App {
         }
     }
     fn change(&mut self, k: &'static str, v: i32) {
+        if k == "DockSize" && self.moving() {
+            let now = time();
+            self.ui.dock_flow.zoom =
+                Some((self.ui.dock_flow.size(self.ui.cfg.p("DockSize"), now), now));
+        }
         self.ui.cfg.set(k, v);
         if self.moving() {
             self.ui.active_switch = Some((k, time()));
@@ -427,8 +548,17 @@ impl App {
         use Act::*;
         if i == MENU {
             self.set(MENU, false);
+            if self.show[START] {
+                self.focus = Some(START);
+            }
         }
         match a {
+            StartOp(o) => self.start_action(o, p),
+            Field(3) if i == START => {
+                self.focus = Some(START);
+                self.ui.startup.selected_text = false;
+                self.dirty[START] = true;
+            }
             Manage(h, pid) => {
                 self.ui.hub.target = Some((h, pid));
                 self.ui.hub.tab = 4;
@@ -485,7 +615,13 @@ impl App {
                     self.toast("Корзина недоступна");
                 }
             }
-            Start => self.toggle(START),
+            Start => {
+                if self.show[START] {
+                    self.dismiss();
+                } else {
+                    self.toggle(START);
+                }
+            }
             Shade => self.toggle(SHADE),
             Options => self.open(OPTIONS, true),
             Exit => self.close = true,
@@ -519,6 +655,7 @@ impl App {
                 }
             }
             Pin(id, dir) => {
+                self.ui.apps.ensure(&id);
                 let pins = &mut self.ui.cfg.pins;
                 if let Some(n) = pins.iter().position(|x| x == &id) {
                     if dir == 0 {
@@ -534,15 +671,26 @@ impl App {
                 self.changed("PinnedFirst");
             }
             Folder => self.pick_file(false, true),
+            Login => {
+                let on = !self.ui.login;
+                if self.set_login(on) {
+                    self.ui.active_switch = Some(("Login", time()));
+                }
+            }
             Tray => {
                 if self.qa {
                     return;
                 }
                 if self.tray.active() {
+                    self.retry_tray = 0;
                     tray::consent(false);
                     self.tray.release();
                     self.ui.tray = false;
                     self.toast("Панель задач Windows возвращена");
+                } else if self.retry_tray != 0 {
+                    self.retry_tray = 0;
+                    tray::consent(false);
+                    self.ui.tray = false;
                 } else if self.tray.start(self.monitor_id()) {
                     tray::consent(true);
                     self.ui.tray = true;
@@ -617,6 +765,7 @@ impl App {
             }
             Preset(n) => {
                 let mut c = Config::default();
+                c.screen = self.ui.cfg.screen.clone();
                 if n == 1 {
                     for (k, v) in [
                         ("Height", 530),
@@ -631,7 +780,9 @@ impl App {
                     }
                 }
                 if n == 2 {
-                    c.accent = 0xffd8bcfc;
+                    c.accent = 0xffabe0ff;
+                    c.set("Theme", 2);
+                    c.set("Clock", 1);
                     c.set("ClockDark", 0);
                     c.set("Media", 1);
                 }
@@ -646,11 +797,7 @@ impl App {
                 self.change("Inset", 0);
                 self.change("Top", 0);
             }
-            Clear => {
-                self.ui.query.clear();
-                self.ui.filter();
-                self.dirty[START] = true;
-            }
+            Clear => self.start_reset(),
             Tile(id) => {
                 if id == 4 {
                     self.change("Theme", if self.ui.cfg.p("Theme") == 2 { 0 } else { 2 });
@@ -666,10 +813,12 @@ impl App {
                     self.open(SHADE, true);
                 }
                 self.ui.scroll[SHADE] = 0;
+                self.ui.tile_flow = Default::default();
                 self.ui.editing = true;
                 self.dirty[SHADE] = true;
             }
             Save | Back => {
+                self.ui.tile_flow = Default::default();
                 self.ui.editing = false;
                 self.ui.scroll[SHADE] = 0;
                 self.changed("layout");
@@ -707,17 +856,18 @@ impl App {
             _ => {}
         }
     }
-    fn pick_file(&mut self, save: bool, folder: bool) {
+    pub fn pick_file(&mut self, save: bool, folder: bool) {
         if self.picker.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.picker = Some(rx);
+        let pin = self.ui.startup.pick;
         std::thread::spawn(move || {
             unsafe {
                 RoInitialize(0);
             }
-            let path = choose_file(save, folder);
+            let path = choose_file(save, folder, pin);
             let _ = tx.send((path, save, folder));
         });
     }
@@ -734,6 +884,18 @@ impl App {
             }
         };
         self.picker = None;
+        if std::mem::take(&mut self.ui.startup.pick) {
+            if let (Some(path), _, folder) = result {
+                let id = format!("{}|{path}", if folder { "dir" } else { "doc" });
+                if !self.ui.startup.book.pinned(&id) && !self.ui.apps.system(&id) {
+                    self.ui.startup.book.toggle(&id);
+                    self.store_start();
+                }
+            }
+            self.open(START, true);
+            self.ui.startup.page = crate::start::Page::Home;
+            return;
+        }
         let (Some(path), save, folder) = result else {
             return;
         };
@@ -764,11 +926,35 @@ impl App {
         }
     }
     fn text(&mut self, i: usize, s: &str, delete: bool) {
+        if i == START {
+            let selected = std::mem::take(&mut self.ui.startup.selected_text);
+            if let Some((_, v)) = &mut self.ui.startup.editing {
+                if selected {
+                    v.clear();
+                }
+                if delete {
+                    if !selected {
+                        v.pop();
+                    }
+                } else {
+                    v.extend(
+                        s.chars()
+                            .filter(|v| !v.is_control())
+                            .take(28usize.saturating_sub(v.chars().count())),
+                    );
+                }
+                self.dirty[START] = true;
+                return;
+            }
+            if selected {
+                self.ui.query.clear();
+            }
+        }
         let opts = i == OPTIONS;
         let (buffer, n) = if i == HUB && self.ui.hub.tab == 2 && self.ui.hub.typing {
             (&mut self.ui.hub.draft, 180)
         } else if i == START {
-            (&mut self.ui.query, 120)
+            (&mut self.ui.query, 512)
         } else if opts && self.ui.field == 1 {
             (&mut self.ui.hex, 7)
         } else if opts && self.ui.field == 2 {
@@ -783,11 +969,22 @@ impl App {
             buffer.extend(s.chars().filter(|c| !c.is_control()).take(remaining));
         }
         if i == START {
+            self.ui.startup.keyboard = true;
+            if self.ui.query.is_empty() {
+                self.ui.startup.tab = 0;
+            }
             self.ui.filter();
+            self.request_search();
         }
         self.dirty[i] = true;
     }
     fn keyboard(&mut self, i: usize, k: usize) {
+        if i == START && self.drag.is_none() && self.start_keyboard(k) {
+            return;
+        }
+        if i == MENU && self.menu_keyboard(k) {
+            return;
+        }
         if i == HUB {
             if k == 27 {
                 self.set(HUB, false);
@@ -814,10 +1011,7 @@ impl App {
             return;
         }
         if key(17) && k == 65 {
-            if i == START {
-                self.ui.query.clear();
-                self.ui.filter();
-            } else if self.ui.field == 1 {
+            if self.ui.field == 1 {
                 self.ui.hex.clear();
             } else if self.ui.field == 2 {
                 self.ui.repo.clear();
@@ -843,34 +1037,12 @@ impl App {
             113 => Act::Shade,
             114 => Act::Start,
             115 => Act::Options,
-            13 if i == START => {
-                let Some(id) = self.ui.matches.get(self.ui.selected) else {
-                    return;
-                };
-                Act::Launch(id.clone())
-            }
             13 if i == OPTIONS && self.ui.field > 0 => Act::Apply,
             8 => {
                 self.text(i, "", true);
                 return;
             }
             9 if i == OPTIONS => Act::Section((self.ui.section + 1) % 10),
-            37..=40 if i == START => {
-                let n = self.ui.cfg.p("Columns");
-                let delta = match k {
-                    37 => -1,
-                    38 => -n,
-                    39 => 1,
-                    _ => n,
-                };
-                self.ui.selected = (self.ui.selected as i32 + delta)
-                    .clamp(0, (self.ui.matches.len() as i32 - 1).max(0))
-                    as usize;
-                let y = self.ui.selected as i32 / n * 98;
-                self.ui.scroll[START] = self.ui.scroll[START].clamp((y - 296).max(0), y);
-                self.dirty[START] = true;
-                return;
-            }
             119 => {
                 let p = profile().join(format!("Pixel-{}-{}.png", TITLES[i], time()));
                 if self.frame[i].as_ref().is_some_and(|f| f.c.png(&p)) {
@@ -887,6 +1059,9 @@ impl App {
             return;
         };
         let mut p = cursor();
+        if i == START && matches!(e.msg, 0x201 | 0x205 | 0x100 | 0x102) {
+            self.ui.startup.wheel.clear();
+        }
         if matches!(e.msg, 0x201 | 0x202 | 0x205) {
             let r = bounds(e.h);
             p.x = r.l + (e.lp as i16) as i32;
@@ -975,10 +1150,50 @@ impl App {
                     } else if i == CHOICE {
                         self.page(i, step);
                     } else {
-                        self.ui.scroll[i] = (self.ui.scroll[i]
-                            + step * if i == START { 98 } else { 63 })
-                        .clamp(0, f.scroll);
-                        self.dirty[i] = true;
+                        let pos = self.ui.scroll[i];
+                        let next = if i == START {
+                            if self.drag.is_some() {
+                                return;
+                            }
+                            let line = if self.ui.query.trim().is_empty()
+                                && self.ui.startup.page == crate::start::Page::All
+                                && self.ui.cfg.p("StartView") == 0
+                            {
+                                if self.ui.cfg.on("Labels") {
+                                    103
+                                } else {
+                                    82
+                                }
+                            } else if self.ui.cfg.p("StartView") == 1 {
+                                72
+                            } else {
+                                92
+                            };
+                            let animate = self.moving();
+                            self.ui.startup.keyboard = false;
+                            self.hovered_at = time();
+                            self.hints = false;
+                            let next = self.ui.startup.wheel.wheel(
+                                -((e.wp >> 16) as i16 as i32),
+                                line,
+                                pos,
+                                f.scroll,
+                                time(),
+                                animate,
+                            );
+                            if self.ui.startup.wheel.running() && self.speed != 15 {
+                                self.speed = 15;
+                                timer(self.hwnd[DOCK], 15);
+                            }
+                            self.set(TIP, false);
+                            next
+                        } else {
+                            (pos + step * 63).clamp(0, f.scroll)
+                        };
+                        if next != pos {
+                            self.ui.scroll[i] = next;
+                            self.dirty[i] = true;
+                        }
                     }
                 }
             }
@@ -998,7 +1213,11 @@ impl App {
                 }
             }
             0x16 if e.wp != 0 => self.close = true,
-            0x8051 => self.refresh = self.refresh.min(time() + 45),
+            0x8051 => {
+                self.refresh = self.refresh.min(time() + 45);
+                self.start_host(e.wp as H);
+            }
+            crate::shortcut::TOGGLE if i == DOCK => self.win_start(false),
             0x1a | 0x7e | 0x2e0 | 0x218 | 0x8052 => {
                 if self.layout_at == 0 {
                     self.layout_at = time() + 125;

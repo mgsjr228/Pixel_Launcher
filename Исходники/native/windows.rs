@@ -170,7 +170,7 @@ unsafe extern "system" fn event(_: H, e: u32, h: H, object: i32, child: i32, _: 
     let dock = DOCK.load(Ordering::Relaxed);
     if dock != 0 && (e == 3 || ms.wrapping_sub(LAST.load(Ordering::Relaxed)) > 60) {
         LAST.store(ms, Ordering::Relaxed);
-        PostMessageW(dock, 0x8051, 0, 0);
+        PostMessageW(dock, 0x8051, if e == 3 { h as usize } else { 0 }, 0);
     }
 }
 thread_local! {static HOOKS:std::cell::RefCell<Vec<H>>=const{std::cell::RefCell::new(Vec::new())};}

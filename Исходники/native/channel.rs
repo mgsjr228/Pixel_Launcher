@@ -52,7 +52,7 @@ fn fetch(repo: &str) -> Option<Vec<u8>> {
     unsafe {
         let nil = PCWSTR::null();
         let sess = Http(WinHttpOpen(
-            w!("PixelDesktop/4"),
+            w!("PixelLauncher/5.1"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             nil,
             nil,

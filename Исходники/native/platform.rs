@@ -230,7 +230,7 @@ pub fn info(id: u32) -> (String, String) {
 }
 pub fn message(s: &str) {
     unsafe {
-        MessageBoxW(0, wide(s).as_ptr(), wide("Pixel Desktop").as_ptr(), 0x40);
+        MessageBoxW(0, wide(s).as_ptr(), wide("Pixel Launcher").as_ptr(), 0x40);
     }
 }
 pub fn cursor() -> Pt {
@@ -424,6 +424,7 @@ unsafe extern "system" fn proc(h: H, msg: u32, wp: usize, lp: H) -> H {
             | 0x8051
             | 0x8052
             | 0x8054
+            | 0x8055
             | 0x215
             | 0x218
             | 0x2e0
@@ -467,7 +468,7 @@ pub fn create(title: &str, quiet: bool, pass: bool, app: bool, top: bool) -> H {
         let h = CreateWindowExW(
             ex,
             wide("PixelDesktop.Native5").as_ptr(),
-            wide(&format!("Pixel Desktop 5.0 · {title}")).as_ptr(),
+            wide(&format!("Pixel Launcher · {title}")).as_ptr(),
             0x80000000,
             0,
             0,
@@ -490,6 +491,14 @@ pub fn pull_dir_event() -> Option<Event> {
     EVENTS.with_borrow_mut(|q| {
         q.iter()
             .position(|e| e.msg == 0x8053)
+            .and_then(|i| q.remove(i))
+    })
+}
+#[cfg(feature = "qa")]
+pub fn pull_dir_event_for_test() -> Option<Event> {
+    EVENTS.with_borrow_mut(|q| {
+        q.iter()
+            .position(|e| e.msg == 0x20a)
             .and_then(|i| q.remove(i))
     })
 }
@@ -556,7 +565,7 @@ pub fn present(h: H, c: &Canvas, x: i32, y: i32, shift: i32, opacity: u8, top: b
     }
     true
 }
-pub fn choose_file(save: bool, folder: bool) -> Option<String> {
+pub fn choose_file(save: bool, folder: bool, any_file: bool) -> Option<String> {
     use windows::{
         core::*,
         Win32::{System::Com::*, UI::Shell::*},
@@ -575,10 +584,10 @@ pub fn choose_file(save: bool, folder: bool) -> Option<String> {
         let mut flags = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
         if folder {
             flags |= FOS_PICKFOLDERS;
-        } else {
+        } else if !any_file {
             let _ = dialog.SetDefaultExtension(w!("pixel"));
             let _ = dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
-                pszName: w!("Профиль Pixel Desktop"),
+                pszName: w!("Профиль Pixel Launcher"),
                 pszSpec: w!("*.pixel"),
             }]);
         }

@@ -29,6 +29,7 @@ extern "system" {
     fn GdipSetSmoothingMode(g: H, mode: i32) -> i32;
     fn GdipSetTextRenderingHint(g: H, mode: i32) -> i32;
     fn GdipSetInterpolationMode(g: H, mode: i32) -> i32;
+    fn GdipSetPixelOffsetMode(g: H, mode: i32) -> i32;
     fn GdipSetPageUnit(g: H, unit: i32) -> i32;
     fn GdipScaleWorldTransform(g: H, x: f32, y: f32, order: i32) -> i32;
     fn GdipTranslateWorldTransform(g: H, x: f32, y: f32, order: i32) -> i32;
@@ -190,7 +191,7 @@ impl Palette {
         }
     }
 }
-pub struct Image(H, pub bool);
+pub struct Image(H, pub bool, pub usize);
 #[link(name = "shlwapi")]
 extern "system" {
     fn SHCreateMemStream(data: *const u8, size: u32) -> *mut std::ffi::c_void;
@@ -211,16 +212,18 @@ impl Image {
             if GdipCreateBitmapFromStream(stream as H, &mut img) != 0 {
                 return None;
             }
-            GdipCreateBitmapFromScan0(100, 100, 0, 0xe200b, null_mut(), &mut dst);
+            GdipCreateBitmapFromScan0(256, 256, 0, 0xe200b, null_mut(), &mut dst);
             GdipGetImageGraphicsContext(dst, &mut g);
-            GdipDrawImageRectI(g, img, 0, 0, 100, 100);
+            GdipSetInterpolationMode(g, 7);
+            GdipSetPixelOffsetMode(g, 4);
+            GdipDrawImageRectI(g, img, 0, 0, 256, 256);
             GdipDeleteGraphics(g);
             GdipDisposeImage(img);
             let (mut r, mut green, mut b) = (0, 0, 0);
             for y in 0..10 {
                 for x in 0..10 {
                     let mut c = 0;
-                    GdipBitmapGetPixel(dst, x * 10 + 5, y * 10 + 5, &mut c);
+                    GdipBitmapGetPixel(dst, (x * 256 + 128) / 10, (y * 256 + 128) / 10, &mut c);
                     r += c >> 16 & 255;
                     green += c >> 8 & 255;
                     b += c & 255;
@@ -230,7 +233,7 @@ impl Image {
                 | ((201 + 54 * r / 25500) << 16)
                 | ((169 + 65 * green / 25500) << 8)
                 | (153 + 88 * b / 25500);
-            Some((Self(dst, false), color))
+            Some((Self(dst, false, 256 * 256 * 4), color))
         }
     }
 
@@ -247,6 +250,8 @@ impl Image {
             }
             GdipCreateBitmapFromScan0(w, h, 0, 0xe200b, null_mut(), &mut dst);
             GdipGetImageGraphicsContext(dst, &mut g);
+            GdipSetInterpolationMode(g, 5);
+            GdipSetPixelOffsetMode(g, 4);
             GdipDrawImageRectI(g, src, 0, 0, w, h);
             GdipDeleteGraphics(g);
             GdipDisposeImage(src);
@@ -260,7 +265,11 @@ impl Image {
                     }
                 }
             }
-            (dst != 0).then_some(Self(dst, opaque > 0 && white * 100 > 84 * opaque))
+            (dst != 0).then_some(Self(
+                dst,
+                opaque > 0 && white * 100 > 84 * opaque,
+                (w * h * 4) as usize,
+            ))
         }
     }
 }
@@ -275,6 +284,8 @@ impl Drop for Image {
 }
 pub struct Canvas {
     pub dc: H,
+    bits: *mut u8,
+    pub scale: f32,
     pub w: i32,
     pub h: i32,
     old: H,
@@ -312,7 +323,11 @@ impl Canvas {
             );
             GdipGetImageGraphicsContext(img, &mut g);
             GdipSetPageUnit(g, 2);
-            GdipSetSmoothingMode(g, 4);
+            // Request 8x8 edge coverage for paths and circular icons.
+            if GdipSetSmoothingMode(g, 5) != 0 {
+                GdipSetSmoothingMode(g, 4);
+            }
+            GdipSetPixelOffsetMode(g, 4);
             GdipSetTextRenderingHint(g, 3);
             GdipSetInterpolationMode(g, 7);
             GdipScaleWorldTransform(g, k, k, 0);
@@ -340,6 +355,8 @@ impl Canvas {
             }
             Self {
                 dc,
+                bits,
+                scale: k,
                 w,
                 h,
                 old,
@@ -353,6 +370,18 @@ impl Canvas {
                 fonts: HashMap::new(),
                 families,
             }
+        }
+    }
+    pub fn copy_pixels(&mut self, source: &Canvas) {
+        assert_eq!((self.w, self.h), (source.w, source.h));
+        self.flush();
+        source.flush();
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                source.bits,
+                self.bits,
+                self.w as usize * self.h as usize * 4,
+            );
         }
     }
     pub fn save(&self) -> u32 {
@@ -383,6 +412,29 @@ impl Canvas {
             GdipFlush(self.g, 1);
         }
     }
+    // Top-down, 32-bit premultiplied BGRA. The Start panel has an opaque,
+    // uniform interior. Clear that band without repainting the panel or shadow.
+    pub fn clear_band(&mut self, left: i32, top: i32, right: i32, bottom: i32, color: C) {
+        debug_assert_eq!(color >> 24, 255);
+        self.flush();
+        let px = |x: i32| (x as f32 * self.scale).round() as i32;
+        let x = px(left).clamp(0, self.w);
+        let end = px(right).clamp(x, self.w);
+        let y = px(top).clamp(0, self.h);
+        let last = px(bottom).clamp(y, self.h);
+        let stride = self.w as usize;
+        // DIB sections are DWORD aligned. No GDI/GDI+ calls while borrowed.
+        let bits = unsafe {
+            std::slice::from_raw_parts_mut(self.bits.cast::<u32>(), stride * self.h as usize)
+        };
+        for row in bits
+            .chunks_exact_mut(stride)
+            .take(last as usize)
+            .skip(y as usize)
+        {
+            row[x as usize..end as usize].fill(color);
+        }
+    }
     pub fn png(&self, path: &std::path::Path) -> bool {
         unsafe {
             self.flush();
@@ -401,7 +453,9 @@ impl Canvas {
     }
     pub fn image(&self, i: &Image, x: i32, y: i32, w: i32, h: i32) {
         unsafe {
-            GdipDrawImageRectI(self.g, i.0, x, y, w, h);
+            pixel_files::typography::on_grid(self.g, [x, y, w, h], |[x, y, w, h]| {
+                GdipDrawImageRectI(self.g, i.0, x, y, w, h);
+            });
         }
     }
     pub fn circle(&self, x: f32, y: f32, r: f32, c: C) {
@@ -431,7 +485,13 @@ impl Canvas {
             GdipSetSolidFillColor(self.b, c);
             let d = (2 * r).min(w).min(h);
             if d <= 1 {
-                GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                if w == 1 || h == 1 {
+                    pixel_files::typography::on_grid(self.g, [x, y, w, h], |[x, y, w, h]| {
+                        GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                    });
+                } else {
+                    GdipFillRectangleI(self.g, self.b, x, y, w, h);
+                }
                 return;
             }
             if w == h && d == w {
@@ -511,6 +571,20 @@ impl Canvas {
             return;
         }
         unsafe {
+            if pixel_files::typography::draw(
+                self.g,
+                self.bits,
+                self.w,
+                self.h,
+                s,
+                [x, y, w, h],
+                size,
+                c,
+                face,
+                align,
+            ) {
+                return;
+            }
             let f = *self.fonts.entry((size, face)).or_insert_with(|| {
                 let mut font = 0;
                 GdipCreateFont(self.families[face], size as f32, 0, 2, &mut font);

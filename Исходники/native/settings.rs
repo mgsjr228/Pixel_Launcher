@@ -4,7 +4,7 @@ const TABS: [(&str, u32); 10] = [
     ("Док", 0xe7f4),
     ("Шторка", 0xe713),
     ("Часы", 0xe823),
-    ("Приложения", 0xe71d),
+    ("Пуск", 0xe71d),
     ("Анимации", 0xe916),
     ("Профили", 0xe8f1),
     ("Обновления", 0xe895),
@@ -68,7 +68,9 @@ impl Ui {
     ) {
         let mid = row(f, t, y, label, desc, 52);
         let x = X + 585;
-        let on = if key == "Auto" {
+        let on = if key == "Login" {
+            self.login
+        } else if key == "Auto" {
             self.channel.auto
         } else {
             self.cfg.on(key)
@@ -94,7 +96,13 @@ impl Ui {
             mid - 20,
             64,
             40,
-            if key == "Auto" { Auto } else { Toggle(key) },
+            if key == "Login" {
+                Login
+            } else if key == "Auto" {
+                Auto
+            } else {
+                Toggle(key)
+            },
         );
     }
     pub fn options(&self) -> Frame {
@@ -122,7 +130,7 @@ impl Ui {
         f.hit(0, 0, 954, 68, Move);
         f.c.logo(39, 35, 33, t);
         f.c.text(
-            &format!("Pixel Desktop  {VERSION}"),
+            &format!("Pixel Launcher  {VERSION}"),
             68,
             15,
             400,
@@ -238,23 +246,33 @@ impl Ui {
                 f.sym(X + 598, y + 50, 39, t.ac, t.ink, 0xe73e, 16, Apply);
                 y += 118;
             }
-            1 => cmd(
-                &mut f,
-                t,
-                &mut y,
-                "Только док Pixel",
-                if self.tray {
-                    "Панель Windows скрыта до выхода из лаунчера"
-                } else {
-                    "Панель задач Windows видна"
-                },
-                if self.tray {
-                    "Вернуть панель"
-                } else {
-                    "Скрыть панель"
-                },
-                Tray,
-            ),
+            1 => {
+                self.switch(
+                    &mut f,
+                    t,
+                    &mut y,
+                    "Login",
+                    "Запускать вместе с Windows",
+                    "Открывать док при входе без окна настроек",
+                );
+                cmd(
+                    &mut f,
+                    t,
+                    &mut y,
+                    "Только док Pixel",
+                    if self.tray {
+                        "Панель Windows скрыта до выхода из лаунчера"
+                    } else {
+                        "Панель задач Windows видна"
+                    },
+                    if self.tray {
+                        "Вернуть панель"
+                    } else {
+                        "Скрыть панель"
+                    },
+                    Tray,
+                );
+            }
             _ => {}
         }
         for &(section, key, label, desc, unit, step) in ROWS {
@@ -438,8 +456,8 @@ impl Ui {
                     &mut f,
                     t,
                     &mut y,
-                    "Pixel из ролика",
-                    "Голубая палитра, тёмные часы и исходные плитки",
+                    "По умолчанию",
+                    "Сиреневый акцент, скрытый верх и ваша сетка плиток",
                     "Применить",
                     Preset(0),
                 );
@@ -456,8 +474,8 @@ impl Ui {
                     &mut f,
                     t,
                     &mut y,
-                    "Сиреневый",
-                    "Мягкий акцент и светлый циферблат",
+                    "Светлый",
+                    "Светлая тема с голубым акцентом",
                     "Применить",
                     Preset(2),
                 );
@@ -503,7 +521,7 @@ impl Ui {
                 f.c.card(X, y, 654, 105, 25, t.bg);
                 f.c.logo(X + 44, y + 52, 46, t);
                 f.c.text(
-                    &format!("Pixel Desktop  {VERSION}"),
+                    &format!("Pixel Launcher  {VERSION}"),
                     X + 84,
                     y + 18,
                     368,

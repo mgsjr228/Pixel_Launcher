@@ -3,9 +3,13 @@ mod app;
 mod catalog;
 mod channel;
 mod config;
+mod dockflow;
+#[cfg(test)]
+mod dpi_tests;
 mod input;
 mod island;
 mod layout;
+mod login;
 mod manager;
 mod menus;
 mod paint;
@@ -14,6 +18,9 @@ mod services;
 mod settings;
 mod shade;
 mod shell;
+mod shortcut;
+mod start;
+mod startdata;
 mod suite;
 #[path = "windows.rs"]
 mod tasks;
@@ -51,8 +58,69 @@ fn inspect(dir: &std::path::Path) -> Result<(), String> {
         ui.apps.catalog.len(),
         ui.apps.running.len()
     );
-    for i in 0..19 {
+    let listed = ui.matches.len();
+    let hidden = ui
+        .apps
+        .catalog
+        .iter()
+        .filter(|id| ui.apps.system(id))
+        .count();
+    let technical = ui
+        .apps
+        .catalog
+        .iter()
+        .filter(|id| id.to_ascii_lowercase().starts_with("microsoft"))
+        .count();
+    let duplicates = ui.apps.catalog.len().saturating_sub(listed + hidden);
+    if ui.matches.iter().any(|v| ui.apps.system(v)) {
+        return Err("Start filter".into());
+    }
+    log.push_str(&format!(
+        "Start visible={listed} search-only={hidden} Microsoft-IDs={technical} duplicate-names={duplicates}\n"
+    ));
+    for i in 0..28 {
         let f = match i {
+            19..=21 => {
+                ui.startup.page = start::Page::All;
+                ui.cfg.set("StartView", i as i32 - 19);
+                ui.filter();
+                ui.start()
+            }
+            22 => {
+                ui.query = "Кальк".into();
+                ui.filter();
+                ui.startup.keyboard = true;
+                ui.start()
+            }
+            23 => {
+                ui.section = 4;
+                ui.options()
+            }
+            24 => {
+                ui.menu_id = "@power".into();
+                ui.at = platform::Pt { x: 410, y: 600 };
+                ui.menu()
+            }
+            25 => {
+                ui.menu_id = "@user".into();
+                ui.menu()
+            }
+            26 => {
+                ui.menu_id = ui
+                    .apps
+                    .catalog
+                    .iter()
+                    .find(|id| !ui.apps.system(id) && *id != suite::FILES)
+                    .cloned()
+                    .unwrap_or_default();
+                ui.startup.menu_start = true;
+                ui.menu()
+            }
+            27 => {
+                ui.query = "звук".into();
+                ui.filter();
+                ui.start()
+            }
             18 => {
                 ui.hub.tab = 4;
                 ui.hub_frame()
@@ -191,6 +259,9 @@ fn boot() -> Result<i32, String> {
             )
         };
         if exists {
+            if matches!(arg, "--login" | "--installed") {
+                return Ok(0);
+            }
             unsafe {
                 SetEvent(signal);
             }
@@ -210,7 +281,11 @@ fn boot() -> Result<i32, String> {
             }
         }
         let mut app = app::App::new(signal, false);
+        app.installing = arg == "--installed" && !portable && app.first;
         app.start(arg == "--settings");
+        if arg == "--enable-login" && !app.close && visible(app.hwnd[view::DOCK]) {
+            app.set_login(true);
+        }
         app.run();
         drop(app);
         unsafe {

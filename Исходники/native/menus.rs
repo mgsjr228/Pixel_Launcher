@@ -1,3 +1,4 @@
+use crate::start::Action;
 use crate::{paint::*, platform::*, view::Act::*, view::*};
 impl Ui {
     pub fn menu(&mut self) -> Frame {
@@ -6,7 +7,7 @@ impl Ui {
         let id = self.menu_id.clone();
         let mut rows = Vec::<(u32, String, Act)>::new();
         let mut add = |i, s: &str, a| rows.push((i, s.into(), a));
-        let mut label = "Pixel Desktop".to_string();
+        let mut label = "Pixel Launcher".to_string();
         if id == "@active" {
             if let Some(e) = self
                 .apps
@@ -28,13 +29,120 @@ impl Ui {
             }
             add(0xe8b7, "Открыть Pixel Files", Files(0));
             add(0xe713, "Настройки Pixel", Options);
+        } else if id == "@user" {
+            label = std::env::var("USERNAME").unwrap_or_else(|_| "Учётная запись".into());
+            add(0xe77b, "Учётная запись", Uri("yourinfo"));
+            add(0xe716, "Другие пользователи", Uri("otherusers"));
+            add(0xe72e, "Заблокировать", StartOp(Action::Session(0, false)));
+            add(
+                0xe748,
+                "Сменить пользователя",
+                StartOp(Action::Session(5, false)),
+            );
+            add(
+                0xe8ac,
+                "Выйти из учётной записи",
+                StartOp(Action::Session(1, false)),
+            );
+        } else if id == "@add" {
+            label = "Добавить в «Пуск»".into();
+            add(
+                0xe71d,
+                "Приложения",
+                StartOp(Action::Page(crate::start::Page::All)),
+            );
+            add(0xe8b7, "Выбрать папку…", StartOp(Action::Pick(true)));
+            add(0xe8a5, "Выбрать файл…", StartOp(Action::Pick(false)));
+        } else if let Some(n) = id
+            .strip_prefix("@confirm")
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|n| *n < 6)
+        {
+            label = format!("{}?", crate::start::POWER_LABELS[n as usize]);
+            add(0xe711, "Отмена", Menu);
+            add(
+                0xe73e,
+                if n == 5 {
+                    "На экран блокировки"
+                } else {
+                    "Подтвердить"
+                },
+                StartOp(Action::Session(n, true)),
+            );
         } else if id == "@power" {
-            label = "Система".into();
-            add(0xe7e8, "Параметры питания", Uri("powersleep"));
+            label = "Питание".into();
+            for (n, icon) in [(0, 0xe72e), (2, 0xe708), (3, 0xe7e8), (4, 0xe777)] {
+                add(
+                    icon,
+                    crate::start::POWER_LABELS[n],
+                    StartOp(Action::Session(n as u8, false)),
+                );
+            }
+            add(0, "", None);
+            add(0xe7f4, "Диалог Windows…", StartOp(Action::Classic));
+            add(0xe713, "Параметры питания", Uri("powersleep"));
             if self.tray {
                 add(0xe74b, "Вернуть панель Windows", Tray);
             }
-            add(0xe711, "Выйти из Pixel Desktop", Exit);
+            add(0xe711, "Выйти из Pixel Launcher", Exit);
+        } else if let Some(g) = self.startup.book.groups.get(&id) {
+            label = g.name.clone();
+            add(0xe8b7, "Открыть папку", Launch(id.clone()));
+            add(0xe70f, "Переименовать", StartOp(Action::Rename(id.clone())));
+            add(0xe74a, "В начало", StartOp(Action::First(id.clone())));
+            add(
+                0xe8a9,
+                "Разгруппировать",
+                StartOp(Action::Ungroup(id.clone())),
+            );
+        } else if (self.startup.menu_start && crate::startdata::resource(&id))
+            || id.starts_with("doc|")
+            || id.starts_with("web|")
+        {
+            label = self.start_name(&id);
+            let pin = self.startup.book.pinned(&id);
+            add(0xe8e5, "Открыть", Launch(id.clone()));
+            if id.starts_with("doc|") {
+                add(0xe8b7, "Расположение файла", Reveal(id[4..].into()));
+            }
+            add(
+                if pin { 0xe77a } else { 0xe718 },
+                if pin {
+                    "Открепить от «Пуска»"
+                } else {
+                    "Закрепить в «Пуске»"
+                },
+                StartOp(Action::Pin(id.clone())),
+            );
+            if pin {
+                add(
+                    0xe74a,
+                    if self.startup.book.owner(&id).is_some() {
+                        "Из папки на главную"
+                    } else {
+                        "В начало"
+                    },
+                    StartOp(Action::First(id.clone())),
+                );
+            }
+            if id.starts_with("dir|") {
+                add(
+                    0xe718,
+                    if self.cfg.pins.contains(&id) {
+                        "Открепить от дока"
+                    } else {
+                        "Закрепить в доке"
+                    },
+                    Pin(id.clone(), 0),
+                );
+            }
+            if self.startup.docs.contains(&id) || id.starts_with("dir|") {
+                add(
+                    0xe711,
+                    "Убрать из рекомендаций",
+                    StartOp(Action::Hide(id.clone())),
+                );
+            }
         } else if let Some(e) = self.apps.entries.get(&id) {
             label = e.name.clone();
             if id == crate::suite::FILES {
@@ -84,16 +192,67 @@ impl Ui {
                     },
                     Launch(id.clone()),
                 );
+                if !e.is_system() {
+                    let start = self.startup.book.pinned(&id);
+                    add(
+                        if start { 0xe77a } else { 0xe718 },
+                        if start {
+                            "Открепить от «Пуска»"
+                        } else {
+                            "Закрепить в «Пуске»"
+                        },
+                        StartOp(Action::Pin(id.clone())),
+                    );
+                    if start && self.startup.menu_start {
+                        if self.startup.book.owner(&id).is_some() {
+                            add(
+                                0xe74a,
+                                "Из папки на главную",
+                                StartOp(Action::Out(id.clone())),
+                            );
+                        } else {
+                            add(0xe74a, "В начало", StartOp(Action::First(id.clone())));
+                        }
+                    }
+                }
                 let pin = self.cfg.pins.contains(&id);
                 add(
                     if pin { 0xe77a } else { 0xe718 },
                     if pin {
-                        "Открепить"
+                        "Открепить от дока"
                     } else {
-                        "Закрепить"
+                        "Закрепить в доке"
                     },
                     Pin(id.clone(), 0),
                 );
+            }
+            if self.startup.menu_start && id != crate::suite::FILES {
+                if !e.is_system()
+                    && std::path::Path::new(&e.target).is_absolute()
+                    && e.target.to_ascii_lowercase().ends_with(".exe")
+                {
+                    add(
+                        0xe72e,
+                        "От имени администратора",
+                        StartOp(Action::Admin(e.target.clone())),
+                    );
+                }
+                if !e.is_system() {
+                    add(
+                        0xe74d,
+                        "Управление приложениями",
+                        StartOp(Action::ManageApps),
+                    );
+                }
+                if self.startup.book.launches.iter().any(|(k, _)| k == &id)
+                    || self.startup.book.added.contains(&id)
+                {
+                    add(
+                        0xe711,
+                        "Убрать из рекомендаций",
+                        StartOp(Action::Hide(id.clone())),
+                    );
+                }
             }
             add(0, "", None);
             if e.windows.len() > 1 {
@@ -109,7 +268,7 @@ impl Ui {
                 );
             }
         } else {
-            add(0xe713, "Настройки Pixel Desktop", Options);
+            add(0xe713, "Настройки Pixel Launcher", Options);
             add(0xe770, "Показать рабочий стол", ShowDesk);
             add(0xe71d, "Приложения", Start);
             add(0xe8bd, "Островок Pixel", Hub(0));
@@ -131,7 +290,7 @@ impl Ui {
                 add(0xe74b, "Вернуть панель Windows", Tray);
             }
             add(0, "", None);
-            add(0xe7e8, "Выйти из Pixel Desktop", Exit);
+            add(0xe7e8, "Выйти из Pixel Launcher", Exit);
         }
         let height = 91
             + rows
@@ -167,8 +326,23 @@ impl Ui {
         } else if id == "@power" {
             f.c.glyph(0xe7e8, 43, 42, 25, t.ac);
         } else {
-            self.apps
-                .bubble(&mut f.c, t, &id, 43, 42, 34, self.cfg.p("Style"));
+            if id.starts_with('@') {
+                f.c.glyph(
+                    if id == "@user" {
+                        0xe77b
+                    } else if id == "@add" {
+                        0xe710
+                    } else {
+                        0xe7e8
+                    },
+                    43,
+                    42,
+                    23,
+                    t.ac,
+                );
+            } else {
+                self.start_bubble(&mut f, t, &id, 43, 42, 34);
+            }
         }
         f.c.text(
             &label,
@@ -189,7 +363,7 @@ impl Ui {
                 y += 11;
                 continue;
             }
-            if self.hover == act && act != None {
+            if (self.hover == act || self.startup.menu_key == Some(f.hits.len())) && act != None {
                 f.c.card(18, y, 266, 39, 18, t.chip);
             }
             let color = match act {

@@ -41,7 +41,7 @@ pub const BOUNDS: &[(&str, i32, i32, i32)] = &[
     ("DockSize", 100, 65, 150),
     ("Space", 12, 6, 28),
     ("DockAlign", 1, 0, 2),
-    ("Bottom", 2, 0, 100),
+    ("Bottom", 0, 0, 100),
     ("Style", 0, 0, 2),
     ("Dots", 1, 0, 1),
     ("Live", 1, 0, 1),
@@ -50,11 +50,11 @@ pub const BOUNDS: &[(&str, i32, i32, i32)] = &[
     ("Hints", 1, 0, 1),
     ("Width", 390, 292, 520),
     ("Height", 555, 360, 1020),
-    ("HideBar", 0, 0, 1),
+    ("HideBar", 1, 0, 1),
     ("EdgeDepth", 4, 1, 48),
     ("EdgeDelay", 350, 0, 2000),
     ("EdgeArea", 1, 0, 2),
-    ("EdgeClose", 650, 0, 3000),
+    ("EdgeClose", 100, 0, 3000),
     ("ReserveTop", 1, 0, 1),
     ("BarHeight", 32, 28, 44),
     ("BarDate", 1, 0, 1),
@@ -70,7 +70,7 @@ pub const BOUNDS: &[(&str, i32, i32, i32)] = &[
     ("StatusTime", 1, 0, 1),
     ("Network", 1, 0, 1),
     ("Power", 1, 0, 1),
-    ("Clock", 1, 0, 1),
+    ("Clock", 0, 0, 1),
     ("ClockStyle", 0, 0, 2),
     ("ClockSize", 100, 45, 170),
     ("ClockX", 8, 0, 100),
@@ -79,6 +79,22 @@ pub const BOUNDS: &[(&str, i32, i32, i32)] = &[
     ("Seconds", 1, 0, 1),
     ("Twelve", 0, 0, 1),
     ("ClockDark", 1, 0, 1),
+    ("StartWin", 1, 0, 1),
+    ("StartHome", 0, 0, 1),
+    ("StartView", 0, 0, 2),
+    ("StartExpand", 0, 0, 1),
+    ("StartTips", 1, 0, 1),
+    ("StartPreview", 1, 0, 1),
+    ("StartHistory", 1, 0, 1),
+    ("StartRecent", 1, 0, 1),
+    ("StartNew", 1, 0, 1),
+    ("StartSearch", 1, 0, 1),
+    ("StartDesk", 0, 0, 1),
+    ("StartDownloads", 1, 0, 1),
+    ("StartDocs", 1, 0, 1),
+    ("StartPictures", 0, 0, 1),
+    ("StartMusic", 0, 0, 1),
+    ("StartVideos", 0, 0, 1),
     ("Columns", 5, 4, 7),
     ("Labels", 1, 0, 1),
     ("PinnedFirst", 0, 0, 1),
@@ -353,6 +369,79 @@ pub const ROWS: &[(usize, &str, &str, &str, &str, i32)] = &[
         "toggle",
         1,
     ),
+    (
+        4,
+        "StartWin",
+        "Открывать «Пуск» Pixel клавишей Win",
+        "Одиночное нажатие. Сочетания остаются в Windows",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartHome",
+        "При открытии",
+        "",
+        "Главная|Все приложения",
+        1,
+    ),
+    (
+        4,
+        "StartView",
+        "Все приложения",
+        "",
+        "Сетка|Список|Категории",
+        1,
+    ),
+    (
+        4,
+        "StartExpand",
+        "Все закрепления на главной",
+        "Разворачивать больше двух рядов",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartPreview",
+        "Приложения на главной",
+        "Показывать каталог под закреплениями",
+        "toggle",
+        1,
+    ),
+    (4, "StartTips", "Раздел «Рекомендуем»", "", "toggle", 1),
+    (
+        4,
+        "StartHistory",
+        "Частые приложения",
+        "Только запуски через Pixel. Отключение очищает счётчики",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartRecent",
+        "Недавние файлы",
+        "Из списка недавних документов Windows",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartNew",
+        "Недавно добавленные",
+        "Новые приложения с момента первого запуска 5.1",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartSearch",
+        "Поиск в личных папках",
+        "Имена в шести стандартных папках, без индексации",
+        "toggle",
+        1,
+    ),
     (4, "Columns", "Колонки в сетке", "", "", 1),
     (4, "AppSize", "Размер значков", "", " пкс", 1),
     (4, "StartSize", "Масштаб меню", "", " %", 5),
@@ -378,6 +467,54 @@ pub const ROWS: &[(usize, &str, &str, &str, &str, i32)] = &[
         "Motion",
         "Анимации интерфейса",
         "Учитывают параметры специальных возможностей Windows",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartDesk",
+        "Рабочий стол",
+        "В нижней панели «Пуска»",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartDownloads",
+        "Загрузки",
+        "В нижней панели «Пуска»",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartDocs",
+        "Документы",
+        "В нижней панели «Пуска»",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartPictures",
+        "Изображения",
+        "В нижней панели «Пуска»",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartMusic",
+        "Музыка",
+        "В нижней панели «Пуска»",
+        "toggle",
+        1,
+    ),
+    (
+        4,
+        "StartVideos",
+        "Видео",
+        "В нижней панели «Пуска»",
         "toggle",
         1,
     ),
@@ -455,7 +592,7 @@ impl Default for Config {
                 .iter()
                 .map(|(k, v, ..)| (k.to_string(), *v))
                 .collect(),
-            accent: 0xffabe0ff,
+            accent: 0xffd8bcfc,
             screen: String::new(),
             layout: LAYOUT.into(),
             pins: vec![],
@@ -481,13 +618,12 @@ impl Config {
     pub fn parse(raw: &str, appearance: bool) -> Option<Self> {
         let mut c = Self::default();
         let mut lines = raw.trim_start_matches('\u{feff}').lines();
-        if lines.next()
-            != Some(if appearance {
-                "Pixel Desktop 2"
-            } else {
-                "Pixel 1"
-            })
-        {
+        let header = lines.next()?;
+        if if appearance {
+            !matches!(header, "Pixel Desktop 2" | "Pixel Launcher 2")
+        } else {
+            header != "Pixel 1"
+        } {
             return None;
         }
         for line in lines {
@@ -517,7 +653,7 @@ impl Config {
     }
     pub fn serialize(&self, appearance: bool) -> String {
         let mut lines = if appearance {
-            vec!["Pixel Desktop 2".to_owned()]
+            vec!["Pixel Launcher 2".to_owned()]
         } else {
             vec![
                 "Pixel 1".into(),
@@ -530,7 +666,7 @@ impl Config {
         lines.push(format!("layout={}", self.layout));
         lines.push(format!("accent=#{:06X}", self.accent & 0xffffff));
         if appearance {
-            lines.push(format!("screen={}", self.screen));
+            lines.push("screen=".to_string());
         }
         for &(k, ..) in BOUNDS {
             lines.push(format!("{k}={}", self.p(k)));
@@ -588,4 +724,61 @@ mod tests {
         assert_eq!(TILES.len(), 26);
         assert_eq!(c.tiles().len(), 21);
     }
+}
+#[cfg(test)]
+#[test]
+fn starter_profile_is_public_and_matches_factory_settings() {
+    let raw = include_str!("../Default.pixel");
+    assert_eq!(Config::parse(raw, true), Some(Config::default()));
+    assert!(!raw.contains("pin=") && !raw.contains(r"\") && !raw.contains("://"));
+    let old = raw.replacen("Pixel Launcher 2", "Pixel Desktop 2", 1);
+    assert_eq!(Config::parse(&old, true), Some(Config::default()));
+}
+
+// Keep the ordered dock list independently of appearance, the shell catalog
+// and Start pins. An explicitly empty dock is also a valid saved state.
+pub fn read_pins(dir: &Path) -> Option<Vec<String>> {
+    let s = fs::read_to_string(dir.join("Pixel.pins")).ok()?;
+    let mut lines = s.lines();
+    if lines.next() != Some("Pixel Dock 1") {
+        return None;
+    }
+    let mut out = vec![];
+    for line in lines {
+        let id = line.strip_prefix("pin=")?;
+        if id.is_empty() || id.contains(['\0', '\r', '\n']) {
+            return None;
+        }
+        if !out.iter().any(|v| v == id) {
+            out.push(id.to_owned());
+        }
+    }
+    Some(out)
+}
+pub fn write_pins(dir: &Path, pins: &[String]) -> io::Result<()> {
+    let mut data = String::from("Pixel Dock 1\n");
+    for id in pins {
+        if id.is_empty() || id.contains(['\0', '\r', '\n']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        data.push_str("pin=");
+        data.push_str(id);
+        data.push('\n');
+    }
+    write(&dir.join("Pixel.pins"), data.as_bytes())
+}
+#[cfg(test)]
+#[test]
+fn restore_pinned_order() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(format!("out-pins-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let list = ["Chrome", "dir|C:\\Тест=01", "Pixel.Files"].map(String::from);
+    write_pins(&root, &list).unwrap();
+    assert_eq!(read_pins(&root).unwrap(), list);
+    write_pins(&root, &[]).unwrap();
+    assert!(read_pins(&root).unwrap().is_empty());
+    fs::remove_file(root.join("Pixel.pins")).unwrap();
+    fs::remove_dir(root).unwrap();
 }

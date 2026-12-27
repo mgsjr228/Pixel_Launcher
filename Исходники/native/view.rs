@@ -29,6 +29,7 @@ pub const TITLES: [&str; COUNT] = [
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
+    StartOp(crate::start::Action),
     Hub(usize),
     Files(usize),
     OpenPath(std::path::PathBuf),
@@ -60,6 +61,7 @@ pub enum Act {
     Pin(String, i32),
     Folder,
     Tray,
+    Login,
     Uri(&'static str),
     Section(usize),
     Toggle(&'static str),
@@ -106,6 +108,7 @@ pub struct Frame {
     pub thumbs: Vec<(H, Rect)>,
     pub scroll: i32,
     pub clip: Option<Rect>,
+    pub start_chrome: Option<Box<crate::start::Chrome>>,
 }
 impl Frame {
     pub fn new(x: i32, y: i32, w: i32, h: i32, k: f32) -> Self {
@@ -118,6 +121,7 @@ impl Frame {
             thumbs: vec![],
             scroll: 0,
             clip: Option::None,
+            start_chrome: Option::None,
         }
     }
     pub fn hit(&mut self, x: i32, y: i32, w: i32, h: i32, a: Act) {
@@ -220,6 +224,7 @@ impl Tween {
     }
 }
 pub struct Ui {
+    pub startup: crate::start::State,
     pub hub: crate::island::State,
     pub cfg: Config,
     pub apps: Apps,
@@ -228,6 +233,7 @@ pub struct Ui {
     pub dpi: f32,
     pub reserved: Option<i32>,
     pub tray: bool,
+    pub login: bool,
     pub query: String,
     pub selected: usize,
     pub matches: Vec<String>,
@@ -235,6 +241,7 @@ pub struct Ui {
     pub page: usize,
     pub slots: i32,
     pub editing: bool,
+    pub tile_flow: crate::shade::TileFlow,
     pub chosen: usize,
     pub undo: Vec<String>,
     pub section: usize,
@@ -253,6 +260,7 @@ pub struct Ui {
     pub toast: bool,
     pub hover: Act,
     pub pressed: Act,
+    pub dock_flow: crate::dockflow::Flow,
     pub scales: std::collections::HashMap<String, f32>,
     pub active_switch: Option<(&'static str, i64)>,
     pub insert: Option<usize>,
@@ -284,6 +292,7 @@ impl Ui {
         let hex = format!("#{:06X}", cfg.accent & 0xffffff);
         let (vol, mute) = volume(Option::None, false);
         Self {
+            startup: crate::start::State::new(&cfg),
             hub: crate::island::State::load(&cfg),
             apps,
             screen,
@@ -292,6 +301,7 @@ impl Ui {
             dpi: scale_for(device),
             reserved: Option::None,
             tray: false,
+            login: false,
             query: String::new(),
             selected: 0,
             matches: vec![],
@@ -299,6 +309,7 @@ impl Ui {
             page: 0,
             slots: 16,
             editing: false,
+            tile_flow: Default::default(),
             chosen: 0,
             undo: vec![],
             section: 0,
@@ -317,6 +328,7 @@ impl Ui {
             toast: false,
             hover: None,
             pressed: None,
+            dock_flow: Default::default(),
             scales: Default::default(),
             active_switch: Option::None,
             insert: Option::None,
@@ -332,9 +344,12 @@ impl Ui {
         }
     }
     pub fn filter(&mut self) {
-        self.matches = self
-            .apps
-            .search(&self.query, &self.cfg.pins, self.cfg.on("PinnedFirst"));
+        self.startup.wheel.clear();
+        self.matches = self.apps.search(
+            &self.query,
+            &self.startup.book.flat(),
+            self.cfg.on("PinnedFirst"),
+        );
         self.scroll[START] = 0;
         self.selected = 0;
     }
@@ -370,7 +385,9 @@ impl Ui {
     pub fn dock_dims(&self) -> (Vec<String>, usize, i32, f32, i32, i32) {
         let p = &self.cfg;
         let w = self.area();
-        let k = (self.scale() * p.p("DockSize") as f32 / 100.).min(w.w() as f32 / 755.);
+        let k = (self.zoom() * self.dock_flow.size(p.p("DockSize"), time()) / 100.)
+            .min(w.w() as f32 / 755.)
+            .min(w.h() as f32 / 300.);
         let pitch = 42 + p.p("Space");
         let mut all = p.pins.clone();
         if p.on("Running") {
@@ -395,7 +412,8 @@ impl Ui {
         (all, cap, width, k, x, y)
     }
     pub fn dock(&mut self) -> Frame {
-        let (all, cap, width, k, x, y) = self.dock_dims();
+        let now = time();
+        let (mut all, cap, width, k, x, y) = self.dock_dims();
         let p = &self.cfg;
         let t = Palette::new(p);
         let pitch = 42 + p.p("Space");
@@ -427,15 +445,54 @@ impl Ui {
             left += 30;
         }
         self.offset = self.offset.min(all.len().saturating_sub(cap));
-        for (index, id) in all.iter().enumerate().skip(self.offset).take(cap) {
+        let limit = all.len().min(self.offset + cap);
+        let mut preview = false;
+        if let (Some(to), Dock(id)) = (self.insert, &self.pressed) {
+            if let Some(from) = p.pins.iter().position(|v| v == id) {
+                let to = to.min(p.pins.len() - 1);
+                if (self.offset..limit).contains(&from) && (self.offset..limit).contains(&to) {
+                    let item = all.remove(from);
+                    all.insert(to, item);
+                    preview = true;
+                }
+            }
+        }
+        let shown = &all[self.offset..limit];
+        self.dock_flow.begin(shown, self.offset, left, now);
+        let sizes = crate::dockflow::row(
+            &shown
+                .iter()
+                .map(|id| self.scales.get(id).copied().unwrap_or(1.))
+                .collect::<Vec<_>>(),
+            pitch,
+        );
+        let mut nominal = 0;
+        let mut draw = Vec::with_capacity(shown.len());
+        for (idx, id) in shown.iter().enumerate() {
+            let index = idx + self.offset;
             if index == p.pins.len() && index > self.offset {
                 f.c.card(left + 7, 27, 1, 34, 0, t.dim);
                 left += 15;
+                nominal += 15;
             }
-            let x = left + pitch / 2;
-            let dim = sc(42, *self.scales.get(id).unwrap_or(&1.));
+            let (slot, dim) = sizes[idx];
+            let motion = self.dock_flow.shift(id, nominal, now);
+            let at = left + motion;
+            if self.insert == Some(index) && !preview {
+                f.c.card(left, 23, 3, 42, 2, t.ac);
+            }
+            draw.push((at, slot, dim, id));
+            nominal += pitch;
+            left += slot;
+        }
+        if self.insert == Some(limit) && !preview {
+            f.c.card(left - 2, 23, 3, 42, 2, t.ac);
+        }
+        draw.sort_by_key(|v| matches!(&self.pressed,Dock(id) if id==v.3));
+        for (at, slot, dim, id) in draw {
+            let x = at + slot / 2;
             self.apps.bubble(&mut f.c, t, id, x, 43, dim, p.p("Style"));
-            f.hit(left, 15, pitch, 59, Dock(id.clone()));
+            f.hit(at, 15, slot, 59, Dock(id.clone()));
             if let Some(app) = self.apps.entries.get(id) {
                 let n = app.windows.len().min(3) as i32;
                 f.hint(&app.name);
@@ -461,10 +518,6 @@ impl Ui {
                     }
                 }
             }
-            if self.insert == Some(index) {
-                f.c.card(left, 23, 3, 42, 2, t.ac);
-            }
-            left += pitch;
         }
         if all.len() > cap {
             f.sym(left, 29, 30, 0, t.text, 0xe76c, 15, DockPage(cap as i32));
@@ -488,110 +541,6 @@ impl Ui {
                 Bin,
             );
             f.hint("Корзина Windows");
-        }
-        f
-    }
-    pub fn start(&mut self) -> Frame {
-        let p = &self.cfg;
-        let t = Palette::new(p);
-        let w = self.area();
-        let (_, _, _, _, dx, dy) = self.dock_dims();
-        let k = (self.scale() * p.p("StartSize") as f32 / 100.)
-            .min(w.w() as f32 / 550.)
-            .min((dy - self.top() + 10) as f32 / 578.)
-            .max(0.15);
-        let x = if p.on("AlignStart") {
-            dx.min(w.r - sc(550, k)).max(w.l)
-        } else {
-            w.l + (w.w() - sc(550, k)) / 2
-        };
-        let mut f = Frame::new(x, dy - sc(565, k), 550, 578, k);
-        if t.shadow {
-            f.c.shadow(16, 16, 518, 546, p.p("Corner"));
-        }
-        f.c.card(16, 16, 518, 546, p.p("Corner"), t.bg);
-        f.c.card(38, 36, 474, 52, 26, t.tile);
-        f.c.glyph(0xe721, 68, 62, 20, t.ac);
-        let q = &self.query;
-        f.c.text(
-            if q.is_empty() {
-                "Поиск приложений"
-            } else {
-                q
-            },
-            92,
-            36,
-            361,
-            52,
-            16,
-            if q.is_empty() { t.faint } else { t.text },
-            0,
-            0,
-        );
-        f.sym(466, 44, 36, 0, t.faint, 0xe711, 14, Clear);
-        let count = self.matches.len();
-        let label = if self.apps.catalog.is_empty() {
-            "Загрузка приложений…".into()
-        } else if count == 0 {
-            "Ничего не найдено".into()
-        } else {
-            format!(
-                "{}   ·   {count}",
-                if q.is_empty() {
-                    "Все приложения"
-                } else {
-                    "Найдено"
-                }
-            )
-        };
-        f.c.text(&label, 48, 99, 350, 36, 14, t.faint, 1, 0);
-        f.sym(468, 99, 36, 0, t.ac, 0xe713, 17, Options);
-        let cols = p.p("Columns");
-        let pitch = 490 / cols;
-        let dim = p.p("AppSize");
-        f.scroll = (((count as i32 + cols - 1) / cols) * 98 - 394).max(0);
-        self.scroll[START] = self.scroll[START].min(f.scroll);
-        f.c.clip(30, 142, 490, 394);
-        f.clip = Some(Rect {
-            l: 30,
-            t: 142,
-            r: 520,
-            b: 536,
-        });
-        for (i, id) in self.matches.iter().enumerate() {
-            let x = 30 + i as i32 % cols * pitch;
-            let y = 142 + (i as i32 / cols) * 98 - self.scroll[START];
-            if y >= 536 {
-                break;
-            }
-            if y + 98 <= 142 {
-                continue;
-            }
-            let cy = y + if p.on("Labels") { 36 } else { 48 };
-            let a = Launch(id.clone());
-            if self.hover == a || i == self.selected {
-                f.c.card(x, y, pitch, 98, 24, mix(t.bg, t.ac, 0.21));
-            }
-            let d = if self.pressed == a {
-                sc(dim, 0.94)
-            } else if self.hover == a {
-                sc(dim, 1.04)
-            } else {
-                dim
-            };
-            self.apps
-                .bubble(&mut f.c, t, id, x + pitch / 2, cy, d, p.p("Style"));
-            let name = &self.apps.entries[id].name;
-            if p.on("Labels") {
-                f.c.text(name, x + 3, y + 67, pitch - 6, 21, 13, t.text, 0, 1);
-            }
-            if p.pins.contains(id) {
-                let px = x + (pitch + dim) / 2 - 14;
-                f.c.card(px, cy + 8, 18, 18, 9, t.ink);
-                f.c.glyph(0xe718, px + 9, cy + 17, 10, 0xffffffff);
-            }
-            f.hit(x, y, pitch, 98, a);
-            f.hint(name);
         }
         f
     }

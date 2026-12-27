@@ -1,4 +1,4 @@
-﻿//! Deterministic dock and tile layout. Distances are physical screen pixels.
+//! Deterministic dock and tile layout. Distances are physical screen pixels.
 use std::collections::HashSet;
 pub extern "system" fn dock(away: i32, using: i32, elapsed: i64) -> i32 {
     if using != 0 {
@@ -162,6 +162,69 @@ mod tests {
             for (t, at) in tiles.iter().zip(out) {
                 assert!(t.fits(at, slots, &seen));
                 seen.extend(t.cells(at));
+            }
+        }
+    }
+}
+// During a resize, leave the preceding rows alone and pack the tail in
+// reading order. Reserve the selected rectangle first, including both rows.
+pub fn resize(items: &[Tile], slots: i32, pick: usize, target: Tile) -> Option<Vec<i32>> {
+    if slots < 8
+        || slots % 4 != 0
+        || pick >= items.len()
+        || items
+            .iter()
+            .chain([&target])
+            .any(|t| !(1..=4).contains(&t.w) || !(1..=2).contains(&t.h))
+    {
+        return None;
+    }
+    let mut used = HashSet::new();
+    if !target.fits(target.at, slots, &used) {
+        return None;
+    }
+    used.extend(target.cells(target.at));
+    let mut out = vec![-1; items.len()];
+    out[pick] = target.at;
+    let mut order: Vec<_> = (0..items.len()).filter(|i| *i != pick).collect();
+    order.sort_by_key(|&i| items[i].at);
+    let start = (target.at.min(items[pick].at).max(0) / 4) * 4;
+    for i in order {
+        let t = items[i];
+        let to = if t.at < target.at && t.fits(t.at, slots, &used) {
+            t.at
+        } else {
+            t.vacant(start, slots, &used)?
+        };
+        out[i] = to;
+        used.extend(t.cells(to));
+    }
+    Some(out)
+}
+#[cfg(test)]
+#[test]
+fn grow_and_shrink_tail() {
+    let mut a: Vec<_> = (0..18).map(|at| Tile { w: 1, h: 1, at }).collect();
+    let wide = Tile { at: 4, w: 2, h: 1 };
+    let v = resize(&a, 12, 4, wide).unwrap();
+    assert_eq!(v[5..10], [6, 7, 8, 9, 10]);
+    a[4] = wide;
+    for (item, pos) in a.iter_mut().zip(v) {
+        item.at = pos;
+    }
+    assert_eq!(
+        resize(&a, 12, 4, Tile { at: 4, w: 1, h: 1 }).unwrap(),
+        (0..18).collect::<Vec<_>>()
+    );
+    for w in 1..=4 {
+        for h in 1..=2 {
+            let t = Tile { at: 4, w, h };
+            let mut seen = HashSet::new();
+            let pos = resize(&a, 12, 4, t).unwrap();
+            for (i, at) in pos.into_iter().enumerate() {
+                let tile = if i == 4 { t } else { a[i] };
+                assert!(tile.fits(at, 12, &seen));
+                seen.extend(tile.cells(at));
             }
         }
     }

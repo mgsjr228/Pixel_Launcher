@@ -7,6 +7,104 @@ use crate::{
     view::*,
 };
 
+// Position in cells. A running transition can be redirected by a new drag
+// without jumping back to the previous grid location.
+#[derive(Clone, Copy)]
+struct Slide {
+    from: [f32; 4],
+    to: [f32; 4],
+    at: i64,
+}
+impl Slide {
+    fn sample(self, now: i64) -> [f32; 4] {
+        let t = ((now - self.at) as f32 / 178.).clamp(0., 1.);
+        let k = 1. - (1. - t).powi(3);
+        let mut p = std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * k);
+        if (self.from[0] - self.to[0]).abs() > 1.9
+            && (self.from[1] - self.to[1]).abs() >= 0.98
+            && t < 1.
+        {
+            // Wrap at a row break instead of crossing the whole row.
+            let side = (self.from[0] - self.to[0]).signum();
+            let part = if t < 0.45 { t / 0.45 } else { (1. - t) / 0.55 };
+            let s = 1. - 0.86 * part * part;
+            let anchor = if t < 0.45 { self.from } else { self.to };
+            p[0] = anchor[0]
+                + anchor[2] * (1. - s) * 0.5
+                + side * part * if t < 0.45 { 0.30 } else { -0.30 };
+            p[1] = anchor[1] + anchor[3] * (1. - s) * 0.5;
+            p[2] *= s;
+            p[3] *= s;
+        }
+        p
+    }
+}
+#[derive(Default)]
+pub struct TileFlow {
+    tracks: std::collections::HashMap<usize, Slide>,
+    pub held: Option<(usize, f32, f32)>,
+    pub active: bool,
+    pub animate: bool,
+    paper: Option<(i32, i32, u32, u32, u32, i32, bool, Canvas)>,
+}
+impl TileFlow {
+    fn place(&mut self, id: usize, idx: usize, mut to: [f32; 4], now: i64) -> [f32; 4] {
+        let mut instant = !self.animate;
+        if let Some((_, w, h)) = self.held.filter(|s| s.0 == idx) {
+            to[0] = to[0].min(4. - w);
+            to[2] = w;
+            to[3] = h;
+            instant = true;
+        }
+        let track = self.tracks.entry(id).or_insert(Slide {
+            from: to,
+            to,
+            at: now,
+        });
+        if instant {
+            *track = Slide {
+                from: to,
+                to,
+                at: now,
+            };
+            return to;
+        }
+        if track.to != to {
+            *track = Slide {
+                from: track.sample(now),
+                to,
+                at: now,
+            };
+        }
+        if now - track.at >= 178 || track.from == to {
+            return to;
+        }
+        self.active = true;
+        track.sample(now)
+    }
+}
+#[cfg(test)]
+mod editor_test {
+    use super::*;
+    #[test]
+    fn interrupted_resize() {
+        let mut a = TileFlow {
+            animate: true,
+            ..Default::default()
+        };
+        let old = [0., 1., 1., 1.];
+        let large = [0., 1., 4., 2.];
+        assert_eq!(a.place(1, 0, old, 0), old);
+        assert_eq!(a.place(1, 0, large, 10), old);
+        let v = a.place(1, 0, large, 60);
+        assert!(v[2] > 1. && v[2] < 4.);
+        assert_eq!(a.place(1, 0, old, 60), v);
+        assert_eq!(a.place(1, 0, old, 260), old);
+        a.animate = false;
+        assert_eq!(a.place(1, 0, large, 261), large);
+    }
+}
+
 impl Ui {
     pub fn shade_dims(&self) -> (i32, i32, i32, f32) {
         let p = &self.cfg;
@@ -53,9 +151,7 @@ impl Ui {
         let p = &self.cfg;
         let t = Palette::new(p);
         let r = p.p("Corner");
-        if t.shadow {
-            f.c.shadow(18, 1, 360, h, r);
-        }
+
         let wash = alpha(
             mix(
                 t.dock,
@@ -64,11 +160,27 @@ impl Ui {
             ),
             (t.dock >> 24) as i32,
         );
-        f.c.sheet(18, 1, 360, h, sc(r, 0.66), r, t.dock, wash);
+        let background = |c: &Canvas| {
+            if t.shadow {
+                c.shadow(18, 1, 360, h, r);
+            }
+            c.sheet(18, 1, 360, h, sc(r, 0.66), r, t.dock, wash);
+        };
         if self.editing {
+            let flow = &mut self.tile_flow;
+            if flow.paper.as_ref().is_none_or(|v| {
+                (v.0, v.1, v.2, v.3, v.4, v.5, v.6)
+                    != (f.c.w, f.c.h, k.to_bits(), t.dock, wash, r, t.shadow)
+            }) {
+                let paper = Canvas::new(396, h + 20, k);
+                background(&paper);
+                flow.paper = Some((f.c.w, f.c.h, k.to_bits(), t.dock, wash, r, t.shadow, paper));
+            }
+            f.c.copy_pixels(&flow.paper.as_ref().unwrap().7);
             self.editor(&mut f, t);
             return f;
         }
+        background(&f.c);
         let media = p.p("Media") == 1 || p.p("Media") == 0 && self.media.is_some();
         let min = 321 + 47 * (p.p("Level") + p.p("Sound")) + 150 * media as i32;
         let z = (h as f32 / min as f32).clamp(0.67, 1.);
@@ -282,7 +394,7 @@ impl Ui {
             }
             hit(&mut f, x, y, w, h, Act::Tile(*id));
         }
-        f.c.text("Pixel   5.0", 16, end + 8, 90, 23, 12, t.faint, 1, 0);
+        f.c.text("Pixel Launcher", 16, end + 8, 101, 23, 12, t.faint, 1, 0);
         let mut dx = 180 - (64 + pages.min(5) * 12 + 8) / 2;
         f.c.glyph(0xe76b, dx + 16, end + 20, 12, t.text);
         hit(&mut f, dx, end + 4, 32, 32, Page(-1));
@@ -440,7 +552,7 @@ impl Ui {
             f.hit(x + sc(l, k), 1 + sc(y, k), sc(w, k), sc(h, k), a);
         };
         f.c.shift(x, 1, k);
-        f.c.text("Изменить плитки", 17, 12, 152, 36, 17, t.text, 1, 0);
+        f.c.text("Плитки", 17, 12, 144, 36, 17, t.text, 1, 0);
         for (x, icon, a) in [(168, 0xe7a7, Undo), (207, 0xe72c, ResetTiles)] {
             f.c.glyph(icon, x + 17, 30, 16, t.faint);
             hit(f, x, 13, 35, 35, a);
@@ -449,7 +561,7 @@ impl Ui {
         f.c.text("Готово", 250, 13, 93, 35, 13, t.ink, 1, 1);
         hit(f, 250, 13, 93, 35, Save);
         f.c.text(
-            "Перетащите плитку или потяните за её угол",
+            "Тяните плитку, правый или нижний край",
             17,
             51,
             329,
@@ -470,62 +582,108 @@ impl Ui {
             .unwrap_or(1);
         f.scroll = (last * cell - grid).max(0);
         self.scroll[SHADE] = self.scroll[SHADE].min(f.scroll);
+        f.c.card(6, 76, 348, grid + 16, 25, t.ac);
+        f.c.card(8, 78, 344, grid + 12, 23, mix(t.bg, t.ac, 0.115));
         let state = f.c.save();
-        f.c.clip(14, 84, 332, grid);
+        f.c.clip(12, 84, 336, grid);
         f.clip = Some(Rect {
             l: 0,
             t: 1 + sc(84, k),
             r: 396,
             b: 1 + sc(84 + grid, k),
         });
-        for j in 0..last {
-            let y = 84 + j * cell - self.scroll[SHADE];
-            if j > 0 && j * 4 % self.slots == 0 {
-                f.c.card(14, y - 4, 332, 1, 0, t.dim);
-            }
-            for i in 0..4 {
-                f.c.card(14 + 84 * i, y, 78, cell - 6, 16, t.tile);
-            }
-        }
-        for (i, ((id, tile), at)) in tiles.iter().zip(&pos).enumerate() {
-            let x = 14 + at % 4 * 84;
-            let y = 84 + at / 4 * cell - self.scroll[SHADE];
-            let w = tile.w * 84 - 6;
-            let h = tile.h * cell - 6;
-            let a = self.chosen == i;
-            let c = if a { t.ink } else { t.text };
-            f.c.card(x, y, w, h, 16, if a { t.ac } else { t.chip });
-            f.c.glyph(
-                TILES[*id].1,
-                x + if w > 80 { 24 } else { w / 2 },
-                y + h / 2,
-                19,
-                c,
+        self.tile_flow.active = false;
+        let now = time();
+        self.tile_flow
+            .tracks
+            .retain(|id, _| tiles.iter().any(|v| v.0 == *id));
+        let mut order: Vec<_> = (0..tiles.len()).collect();
+        order.sort_by_key(|&i| i == self.chosen);
+        for i in order {
+            let (id, tile) = tiles[i];
+            let at = pos[i];
+            let [fx, fy, fw, fh] = self.tile_flow.place(
+                id,
+                i,
+                [
+                    (at % 4) as f32,
+                    (at / 4) as f32,
+                    tile.w as f32,
+                    tile.h as f32,
+                ],
+                now,
             );
-            if w > 80 {
-                f.c.text(TILES[*id].0, x + 43, y, w - 53, h, 13, c, 1, 0);
+            let x = 15 + (fx * 84.).round() as i32;
+            let y = 85 + (fy * cell as f32).round() as i32 - self.scroll[SHADE];
+            let w = ((fw * 84.).round() as i32 - 8).max(3);
+            let h = ((fh * cell as f32).round() as i32 - 8).max(3);
+            if y + h < 84 || y >= 84 + grid {
+                continue;
             }
-            for d in [8, 13] {
-                f.c.line(
-                    (x + w - d) as f32,
-                    (y + h - 5) as f32,
-                    (x + w - 5) as f32,
-                    (y + h - d) as f32,
-                    2.,
-                    c,
+            let a = self.chosen == i;
+            let fill = if self.hover == Drag(i, false) {
+                mix(t.tile, t.ac, 0.13)
+            } else {
+                t.tile
+            };
+            let radius = (h / 2).min(33);
+            if a {
+                f.c.card(x, y, w, h, radius, t.ac);
+                f.c.card(x + 2, y + 2, w - 4, h - 4, radius - 2, fill);
+            } else {
+                f.c.card(x, y, w, h, radius, fill);
+            }
+            let center = y + h / 2;
+            let reveal = ((w as f32 - 76.) / 56.).clamp(0., 1.);
+            let cx = x + ((w as f32 / 2.) * (1. - reveal) + 30. * reveal).round() as i32;
+            let size = (w.min(h) - 10).clamp(3, 45);
+            if reveal > 0. {
+                f.c.card(
+                    cx - size / 2,
+                    center - size / 2,
+                    size,
+                    size,
+                    size / 2,
+                    mix(fill, t.ac, reveal * 0.20),
+                );
+            }
+            if w > 17 && h > 17 {
+                f.c.glyph(TILES[id].1, cx, center, 21.min(size), t.text);
+            }
+            if w > 101 {
+                f.c.text(
+                    TILES[id].0,
+                    x + 57,
+                    y,
+                    w - 67,
+                    h,
+                    13,
+                    mix(fill, t.text, reveal),
+                    1,
+                    0,
                 );
             }
             hit(f, x, y, w, h, Drag(i, false));
-            hit(f, x + w - 25, y + h - 25, 25, 25, Drag(i, true));
+            if a {
+                // Right for width, bottom for height, corner for both.
+                f.c.card(x + w - 5, center - 7, 7, 15, 4, t.ac);
+                f.c.card(x + w / 2 - 8, y + h - 4, 16, 6, 3, t.ac);
+                hit(f, x + w - 14, center - 16, 18, 32, Drag(i, true));
+                hit(f, x + w / 2 - 16, y + h - 13, 32, 16, Drag(i, true));
+                hit(f, x + w - 16, y + h - 16, 17, 17, Drag(i, true));
+            }
         }
         f.c.restore(state);
         f.clip = Option::None;
         let y = grid + 94;
         f.c.text(
-            TILES[tiles[self.chosen].0].0,
+            &format!(
+                "{}   {}×{}",
+                TILES[tiles[self.chosen].0].0, tiles[self.chosen].1.w, tiles[self.chosen].1.h
+            ),
             17,
             y,
-            221,
+            213,
             33,
             13,
             t.ac,
