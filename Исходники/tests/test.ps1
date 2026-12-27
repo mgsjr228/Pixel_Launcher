@@ -1,4 +1,4 @@
-﻿param([switch]$Offline)
+﻿param([switch]$Offline,[switch]$Scroll)
 $ErrorActionPreference='Stop'
 $previousPath=$env:Path
 Push-Location (Join-Path $PSScriptRoot '..')
@@ -18,11 +18,16 @@ try {
     $p=Start-Process -FilePath "$t\Check.exe" -PassThru -Wait -WindowStyle Hidden
     Get-Content "$t\checks.txt" -Encoding UTF8
     if($p.ExitCode){if(Test-Path "$t\panic.txt"){Get-Content "$t\panic.txt" -Encoding UTF8};throw 'Native test failed'}
-    $setup='installer\out\Pixel Desktop Setup.exe'
+    if ($Scroll){
+        $p=Start-Process -FilePath "$t\Check.exe" -ArgumentList '--bench-start' -PassThru -Wait -WindowStyle Hidden
+        Get-Content "$t\scroll.txt" -Encoding UTF8
+        if($p.ExitCode){throw "Scroll check failed"}
+    }
+    $setup='installer\out\Pixel Launcher Setup.exe'
     if(Test-Path $setup) {
         $p=Start-Process -FilePath (Resolve-Path $setup).Path -ArgumentList '--test-install' -WindowStyle Hidden -Wait -PassThru
         if($p.ExitCode){throw 'Installer test failed'}
-        Write-Output 'PASS isolated install, repeat, launch and filename collision'
+        Write-Output 'PASS isolated install, repeat, launch, preserved foreign files, Startup on/off and uninstall'
     }
 } finally {
     $env:Path=$previousPath
