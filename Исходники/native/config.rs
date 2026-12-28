@@ -563,8 +563,26 @@ pub const LAYOUT: &str =
     "0w,1w,2w,3w,4w,5s,6s,7s,8s,9s,10s,11w,12w,13s,14s,15s,16s,17s,18s,19s,20s";
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut f = fs::File::create_new(&tmp)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Pixel.settings, Pixel.pins and Pixel.Start used to share Pixel.<pid>.tmp.
+    // A stale file from a crash (or a concurrent writer) blocked all three.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut f) = (0..32)
+        .find_map(|_| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let tmp = std::path::PathBuf::from(name);
+            match fs::File::create_new(&tmp) {
+                Ok(file) => Some(Ok((tmp, file))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e)),
+            }
+        })
+        .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into()))?;
     let r = (|| {
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -774,11 +792,15 @@ fn restore_pinned_order() {
         .join("tests")
         .join(format!("out-pins-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+    let leftover = root.join(format!("Pixel.{}.tmp", std::process::id()));
+    fs::write(&leftover, b"old").unwrap();
     let list = ["Chrome", "dir|C:\\Тест=01", "Pixel.Files"].map(String::from);
     write_pins(&root, &list).unwrap();
     assert_eq!(read_pins(&root).unwrap(), list);
     write_pins(&root, &[]).unwrap();
     assert!(read_pins(&root).unwrap().is_empty());
     fs::remove_file(root.join("Pixel.pins")).unwrap();
+    assert_eq!(fs::read(&leftover).unwrap(), b"old");
+    fs::remove_file(leftover).unwrap();
     fs::remove_dir(root).unwrap();
 }

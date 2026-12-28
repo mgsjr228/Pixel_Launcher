@@ -22,6 +22,9 @@ pub fn exercise(dir: &Path, arg: &str) -> Result<i32, String> {
     if arg == "--bench-start" {
         return bench_start(dir);
     }
+    if arg == "--bench-idle" {
+        return bench_idle(dir);
+    }
     if arg.starts_with("--fixture-") {
         let h = std::env::args().nth(2).unwrap().parse().unwrap();
         let mut g = Guard::default();
@@ -732,6 +735,47 @@ pub fn exercise(dir: &Path, arg: &str) -> Result<i32, String> {
 }
 // Run off-screen on real Win32 layered windows. The loop feeds the same offsets
 // in both builds, independent of animation speed and wheel event frequency.
+fn bench_idle(dir: &Path) -> Result<i32, String> {
+    // Use the normal App, windows and timer loop, but keep the fixture off
+    // screen. No system tray changes, global shortcut or live settings.
+    let boot = std::time::Instant::now();
+    let mut a = App::new(0, true);
+    a.start(false);
+    assert!(visible(a.hwnd[DOCK]));
+    let paint = boot.elapsed().as_micros();
+    let mut usable = None;
+    while !a.close {
+        let Some(event) = wait() else {
+            break;
+        };
+        if let Some(e) = event {
+            a.event(e);
+            a.render(time());
+        } else if time() > a.last_tick {
+            a.tick();
+        }
+        if usable.is_none() && a.ui.startup.last_list != 0 && !a.ui.matches.is_empty() {
+            usable = Some(boot.elapsed());
+            std::fs::write(
+                dir.join("idle-ready.txt"),
+                format!(
+                    "first_frame_us={paint} catalog_us={} total={} dpi={:.2}",
+                    boot.elapsed().as_micros(),
+                    a.ui.apps.catalog.len(),
+                    a.ui.dpi
+                ),
+            )
+            .unwrap();
+        }
+        if usable.is_some_and(|t| boot.elapsed().saturating_sub(t) > Duration::from_secs(11)) {
+            break;
+        }
+        if boot.elapsed() > Duration::from_secs(35) {
+            return Err("catalog timeout".into());
+        }
+    }
+    Ok(if usable.is_some() { 0 } else { 1 })
+}
 fn bench_start(dir: &Path) -> Result<i32, String> {
     use crate::start::Page;
     let mut log = std::fs::File::create(dir.join("scroll.txt")).map_err(|e| e.to_string())?;
@@ -792,11 +836,12 @@ fn bench_start(dir: &Path) -> Result<i32, String> {
                 timings.sort_by(f64::total_cmp);
                 writeln!(
                     log,
-                    "{dpi} {label} width={size} {} n={} median={:.3} p95={:.3} max={:.3} over16={}",
+                      "{dpi} {label} width={size} {} n={} median={:.3} p95={:.3} p99={:.3} max={:.3} over16={}",
                     if back { "up" } else { "down" },
                     timings.len(),
                     timings[36],
                     timings[68],
+                      timings[71],
                     timings[71],
                     timings.iter().filter(|t| **t > 16.667).count()
                 )

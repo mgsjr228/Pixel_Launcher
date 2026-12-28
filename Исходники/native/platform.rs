@@ -233,6 +233,28 @@ pub fn message(s: &str) {
         MessageBoxW(0, wide(s).as_ptr(), wide("Pixel Launcher").as_ptr(), 0x40);
     }
 }
+// All the Pixel Desktop 5.x versions use this one session-local dock slot.
+pub const DOCK_MUTEX: &str = "Local\\Pixel.Desktop.23d31aa8.Desktop22.v1";
+pub const BUSY_EXIT: i32 = 72;
+pub const OTHER_DOCK: &str = "Уже запущена другая копия Pixel. Выберите «Выход» в меню работающего дока и повторите запуск. Ваши настройки останутся на месте.";
+pub fn dock_window(process: Option<u32>) -> Option<H> {
+    let class_name = wide("PixelDesktop.Native5");
+    for name in ["Pixel Launcher · Док", "Pixel Desktop · Док"] {
+        let title = wide(name);
+        let mut after = 0;
+        loop {
+            let h = unsafe { FindWindowExW(0, after, class_name.as_ptr(), title.as_ptr()) };
+            if h == 0 || h == after {
+                break;
+            }
+            if process.is_none_or(|id| pid(h) == id) {
+                return Some(h);
+            }
+            after = h;
+        }
+    }
+    None
+}
 pub fn cursor() -> Pt {
     let mut p = Pt::default();
     unsafe {

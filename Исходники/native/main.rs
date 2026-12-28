@@ -239,16 +239,31 @@ fn boot() -> Result<i32, String> {
     return qa::exercise(&dir, arg);
     #[cfg(not(feature = "qa"))]
     {
-        let mutex = unsafe {
-            CreateMutexW(
-                0,
-                1,
-                wide("Local\\Pixel.Desktop.23d31aa8.Desktop22.v1").as_ptr(),
-            )
-        };
+        let name = wide(DOCK_MUTEX);
+        let mutex = unsafe { CreateMutexW(0, 0, name.as_ptr()) };
         let exists = unsafe { GetLastError() } == 183;
         if mutex == 0 {
             return Err("Не удалось проверить уже запущенную версию".into());
+        }
+        if exists {
+            unsafe {
+                CloseHandle(mutex);
+            }
+            // Sign-in stays silent. Setup must never confuse a collision with a
+            // successful first frame. Do not send the old settings event to
+            // another version or to a portable copy with a different profile.
+            if arg == "--login" {
+                return Ok(0);
+            }
+            if arg == "--installed" {
+                return Ok(BUSY_EXIT);
+            }
+            if !dock_window(None)
+                .is_some_and(|h| info(pid(h)).0.eq_ignore_ascii_case(&exe.to_string_lossy()))
+            {
+                message(OTHER_DOCK);
+                return Ok(BUSY_EXIT);
+            }
         }
         let signal = unsafe {
             CreateEventW(
@@ -259,11 +274,9 @@ fn boot() -> Result<i32, String> {
             )
         };
         if exists {
-            if matches!(arg, "--login" | "--installed") {
-                return Ok(0);
-            }
             unsafe {
                 SetEvent(signal);
+                CloseHandle(signal);
             }
             return Ok(0);
         }
@@ -283,6 +296,9 @@ fn boot() -> Result<i32, String> {
         let mut app = app::App::new(signal, false);
         app.installing = arg == "--installed" && !portable && app.first;
         app.start(arg == "--settings");
+        if app.close {
+            return Err("Windows не удалось отобразить док Pixel Launcher.".into());
+        }
         if arg == "--enable-login" && !app.close && visible(app.hwnd[view::DOCK]) {
             app.set_login(true);
         }

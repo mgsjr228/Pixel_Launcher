@@ -344,6 +344,7 @@ impl Ui {
         }
     }
     pub fn filter(&mut self) {
+        self.startup.invalidate_layout();
         self.startup.wheel.clear();
         self.matches = self.apps.search(
             &self.query,

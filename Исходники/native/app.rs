@@ -291,6 +291,7 @@ impl App {
         }
         if i == START && !v {
             self.ui.startup.wheel.clear();
+            self.ui.startup.invalidate_layout();
             self.finder.submit(String::new(), vec![], false);
             self.ui.startup.drop_hint = None;
         }
@@ -433,7 +434,7 @@ impl App {
         }
     }
     pub fn render(&mut self, now: i64) {
-        if self.show[START] && self.ui.startup.wheel.running() {
+        if self.show[START] && self.ui.startup.wheel.due(now, self.moving()) {
             let max = self.frame[START].as_ref().map_or(0, |f| f.scroll);
             let animate = self.moving();
             let pos = self.ui.startup.wheel.advance(now, max, animate);
@@ -551,7 +552,7 @@ impl App {
         }
         COUNT
     }
-    fn hover(&mut self, p: Pt, i: usize, now: i64) {
+    fn hover(&mut self, p: Pt, i: usize, now: i64) -> bool {
         let act = if i == START && self.ui.startup.wheel.running() {
             self.hovered_at = now;
             Act::None
@@ -615,6 +616,7 @@ impl App {
             .drag
             .as_ref()
             .is_some_and(|p| now - p.start >= self.ui.cfg.p("Hold") as i64);
+        let mut rescaling = false;
         self.ui.scales.retain(|id, scale| {
             let target = if Some(id) == pressed.as_ref() {
                 if held {
@@ -632,10 +634,12 @@ impl App {
                 if (target - *scale).abs() < 0.003 {
                     *scale = target;
                 }
+                rescaling |= *scale != target;
                 self.dirty[DOCK] = true;
             }
             *scale != 1.
         });
+        rescaling
     }
     fn edges(&mut self, p: Pt, i: usize, now: i64) {
         let s = self.ui.screen.bounds;
@@ -758,6 +762,7 @@ impl App {
             self.open(OPTIONS, true);
         }
         if self.drag.is_none()
+            && !self.ui.startup.wheel.running()
             && self
                 .apps
                 .try_recv()
@@ -803,10 +808,7 @@ impl App {
         {
             self.dirty.fill(true);
         }
-        if now >= self.refresh
-            && self.drag.is_none()
-            && (!self.ui.startup.wheel.running() || now - self.refresh > 1800)
-        {
+        if now >= self.refresh && self.drag.is_none() && !self.ui.startup.wheel.running() {
             self.refresh = now + if self.fullscreen { 1400 } else { 850 };
             if self.ui.apps.scan() {
                 self.dirty[HUB] = true;
@@ -1017,7 +1019,7 @@ impl App {
         self.poll(now);
         let p = cursor();
         let i = self.under(p);
-        self.hover(p, i, now);
+        let rescaling = self.hover(p, i, now);
         self.edges(p, i, now);
         self.hub_tick(i, p, now);
         if self.drag.is_some() {
@@ -1033,7 +1035,7 @@ impl App {
             || self.anim.iter().any(|a| a.running(now))
             || self.ui.active_switch.is_some()
             || (self.show[DOCK] && self.ui.dock_flow.active)
-            || !self.ui.scales.is_empty();
+            || rescaling;
         let ms = if active {
             15
         } else if self.show[SHADE] || self.ui.cfg.on("HideBar") || self.sleeping {
@@ -1054,9 +1056,19 @@ impl App {
         } else {
             crate::login::Startup::current()
         };
-        let ok = link.is_ok_and(|s| s.set(on).is_ok() && s.enabled() == on);
+        let result = link.and_then(|s| {
+            s.set(on)?;
+            if s.enabled() == on {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::InvalidData.into())
+            }
+        });
+        let ok = result.is_ok();
         if ok {
             self.ui.login = on;
+        } else if result.is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) {
+            self.toast("Ярлык занят. Отключите автозапуск в прежней копии");
         } else {
             self.toast("Не удалось изменить ярлык автозапуска");
         }

@@ -64,6 +64,7 @@ pub struct Scroll {
     last: i64,
     direction: i32,
     live: bool,
+    sampled: Option<i64>,
 }
 impl Scroll {
     pub fn clear(&mut self) {
@@ -103,12 +104,19 @@ impl Scroll {
         self.since = now;
         self.live = animate && self.target.round() as i32 != pos;
         if self.live {
-            old.round() as i32
+            // The hit map and the displayed offset move together on a frame.
+            // A fast touchpad may submit many packets between two frames.
+            pos
         } else {
+            self.sampled = None;
             self.target.round() as i32
         }
     }
+    pub fn due(&self, now: i64, animate: bool) -> bool {
+        self.live && (!animate || self.sampled.is_none_or(|t| now - t >= 12))
+    }
     pub fn advance(&mut self, now: i64, max: i32, animate: bool) -> i32 {
+        self.sampled = Some(now);
         self.target = self.target.min(max as f64);
         let pos = if animate {
             self.sample(now)
@@ -118,6 +126,7 @@ impl Scroll {
         let value = (pos.round() as i32).clamp(0, max);
         if value == self.target.round() as i32 || now - self.since >= 120 {
             self.live = false;
+            self.sampled = None;
         }
         value
     }
@@ -143,6 +152,22 @@ pub fn drag_offset(max: i32, anchor: i32, y: i32) -> i32 {
 #[cfg(test)]
 mod scrolling {
     use super::*;
+    #[test]
+    fn burst_preserves_input_without_a_redraw_for_each_packet() {
+        let mut w = Scroll::default();
+        let (mut pos, mut frames) = (0, 0);
+        for t in 0..240 {
+            pos = w.wheel(1, 103, pos, 2048, t, true);
+            if w.due(t, true) {
+                frames += 1;
+                pos = w.advance(t, 2048, true);
+            }
+        }
+        assert_eq!(frames, 20);
+        assert_eq!(w.advance(370, 2048, true), 206);
+        assert!(!w.due(390, true));
+        assert_eq!(w.wheel(-120, 103, 206, 2048, 400, false), 103);
+    }
     #[test]
     fn touchpad_and_direction() {
         let mut s = Scroll::default();
@@ -184,6 +209,7 @@ mod scrolling {
 #[derive(Default)]
 pub struct State {
     pub wheel: Scroll,
+    layout: Option<Layout>,
     pub book: Book,
     pub page: Page,
     pub tab: u8,
@@ -205,6 +231,9 @@ pub struct State {
     pub retry_focus: bool,
 }
 impl State {
+    pub fn invalidate_layout(&mut self) {
+        self.layout = None;
+    }
     pub fn new(cfg: &Config) -> Self {
         let mut s = Self {
             book: Book::load(cfg),
@@ -214,6 +243,7 @@ impl State {
         s
     }
     pub fn reset(&mut self, c: &Config) {
+        self.invalidate_layout();
         self.wheel.clear();
         self.page = if c.on("StartHome") {
             Page::All
@@ -266,6 +296,8 @@ impl Node {
 struct Layout {
     items: Vec<Node>,
     y: i32,
+    keyboard_index: Vec<usize>,
+    key: Option<(Page, i32, i32, bool, String, u8)>,
 }
 impl Layout {
     fn heading(&mut self, label: &str) {
@@ -1129,7 +1161,35 @@ impl Ui {
                 fixed: f.hits.len(),
             }));
         }
-        let layout = self.start_layout();
+        // Layout is expressed in DIPs. A wheel, icon arrival, hover or monitor
+        // change only affects rendering. Rebuild rows when the model changes.
+        let key = (
+            page.clone(),
+            self.cfg.p("StartView"),
+            self.cfg.p("Columns"),
+            self.cfg.on("Labels"),
+            self.query.clone(),
+            self.startup.tab,
+        );
+        let layout = self
+            .startup
+            .layout
+            .take()
+            .filter(|l| l.key.as_ref() == Some(&key))
+            .unwrap_or_else(|| {
+                let mut l = self.start_layout();
+                l.key = Some(key);
+                self.startup.nav.clear();
+                l.keyboard_index.reserve(l.items.len());
+                for node in &l.items {
+                    l.keyboard_index.push(self.startup.nav.len());
+                    if node.a != Act::None {
+                        self.startup.nav.push(node.clone());
+                    }
+                }
+                debug_assert!(l.items.windows(2).all(|pair| pair[0].y <= pair[1].y));
+                l
+            });
         f.scroll = (layout.y - ROOM + 4).max(0);
         self.scroll[START] = self.scroll[START].clamp(0, f.scroll);
         let scroll = self.scroll[START];
@@ -1141,13 +1201,15 @@ impl Ui {
             r: LEFT + CONTENT + 2,
             b: BOTTOM,
         });
-        let mut nav = vec![];
-        for n in layout.items {
-            let (x, y, w, h) = (n.x, TOP + n.y - scroll, n.w, n.h);
-            let index = nav.len();
-            if n.a != Act::None {
-                nav.push(n.clone());
+        // Include one row above/below for asynchronous icon prefetch. All
+        // rows start in ascending y order, including multi-column headings.
+        let first = layout.items.partition_point(|n| n.y < scroll - 220);
+        for (idx, n) in layout.items.iter().enumerate().skip(first) {
+            if n.y >= scroll + ROOM + 145 {
+                break;
             }
+            let (x, y, w, h) = (n.x, TOP + n.y - scroll, n.w, n.h);
+            let index = layout.keyboard_index[idx];
             if y >= BOTTOM || y + h <= TOP {
                 if y < BOTTOM + 145 && y + h > TOP - 100 {
                     if let Act::Launch(id) = &n.a {
@@ -1279,10 +1341,10 @@ impl Ui {
                     f.c.text(&n.note, x + 59, cy + 1, w - 71, 20, 12, t.faint, 0, 0);
                 }
             }
-            f.hit(x, y, w, h, n.a);
+            f.hit(x, y, w, h, n.a.clone());
             f.hint(&n.name);
         }
-        self.startup.nav = nav;
+        self.startup.layout = Some(layout);
         self.selected = self.selected.min(self.startup.nav.len().saturating_sub(1));
         f.c.restore(saved);
         f.clip = None;
@@ -1297,6 +1359,7 @@ impl Ui {
 }
 impl App {
     pub fn store_start(&mut self) {
+        self.ui.startup.invalidate_layout();
         if self.ui.startup.book.persist().is_err() {
             self.toast("Не удалось сохранить меню «Пуск»");
         }
@@ -1319,6 +1382,7 @@ impl App {
         }
     }
     pub fn start_options(&mut self, key: &str) {
+        self.ui.startup.invalidate_layout();
         if matches!(key, "StartWin" | "all") {
             self.shortcut_settings();
         }
@@ -1395,6 +1459,7 @@ impl App {
         self.request_search();
     }
     pub fn request_search(&mut self) {
+        self.ui.startup.invalidate_layout();
         let q = self.ui.query.trim().to_string();
         self.ui.startup.files.clear();
         if self.qa {
@@ -1413,6 +1478,7 @@ impl App {
     pub fn poll_start(&mut self) {
         if let Some((files, docs)) = self.finder.ready() {
             if self.show[START] {
+                self.ui.startup.invalidate_layout();
                 self.ui.startup.files = files;
                 if let Some(items) = docs {
                     self.ui.startup.docs = items;
@@ -1511,6 +1577,7 @@ impl App {
         self.focus = Some(START);
     }
     pub fn start_action(&mut self, a: Action, p: Pt) {
+        self.ui.startup.invalidate_layout();
         self.ui.startup.wheel.clear();
         use Action::*;
         if self.show[START] {

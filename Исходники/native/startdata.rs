@@ -19,6 +19,9 @@ pub struct Group {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Book {
+    /// Unknown/newer or unreadable formats must not be replaced by the
+    /// initial catalog refresh. A missing file is a normal first launch.
+    read_only: bool,
     pub pins: Vec<String>,
     pub groups: HashMap<String, Group>,
     pub launches: Vec<(String, u32)>,
@@ -54,10 +57,16 @@ pub fn web(s: &str) -> bool {
 impl Book {
     pub fn load(c: &Config) -> Self {
         let path = profile().join("Pixel.Start");
-        let mut b = fs::read_to_string(&path)
+        Self::load_path(c, &path)
+    }
+    fn load_path(c: &Config, path: &Path) -> Self {
+        let data = fs::read_to_string(path);
+        let missing = matches!(&data,Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+        let mut b = data
             .ok()
-            .and_then(|s| Self::parse(&s))
+            .and_then(|s| Self::parse(s.trim_start_matches('\u{feff}')))
             .unwrap_or_else(|| Self {
+                read_only: !missing,
                 pins: c
                     .pins
                     .iter()
@@ -72,7 +81,13 @@ impl Book {
         b
     }
     pub fn persist(&self) -> std::io::Result<()> {
-        config::write(&profile().join("Pixel.Start"), self.encode().as_bytes())
+        self.save_path(&profile().join("Pixel.Start"))
+    }
+    fn save_path(&self, path: &Path) -> std::io::Result<()> {
+        if self.read_only {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        config::write(path, self.encode().as_bytes())
     }
     fn encode(&self) -> String {
         let mut s = String::from("Pixel Start 1\n");
@@ -568,6 +583,30 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unknown_start_book_is_preserved_and_missing_is_writable() {
+        let root = std::env::temp_dir().join(format!(
+            "Pixel-book-{}-{}",
+            std::process::id(),
+            crate::platform::time()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("Pixel.Start");
+        let c = Config::default();
+        let mut book = Book::load_path(&c, &path);
+        book.pins = vec!["one".into(), "три".into()];
+        book.save_path(&path).unwrap();
+        assert_eq!(Book::load_path(&c, &path), book);
+        for bytes in [b"Pixel Start 2\nfuture".as_slice(), b"\xFF\xFE", b""] {
+            fs::write(&path, bytes).unwrap();
+            let mut loaded = Book::load_path(&c, &path);
+            loaded.catalog(&["abc".into()], true);
+            assert!(loaded.save_path(&path).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn pins_groups_and_order() {
         let mut b = Book::default();
