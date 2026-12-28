@@ -1,25 +1,25 @@
 # Как выложить Pixel Launcher на GitHub
 
-Для публикации возьмите **Pixel Launcher Setup.exe** и **PixelLauncher-source-5.1.1.zip** из папки GitHub. В уже созданном репозитории сохраните его адрес и начните с шага 3 после загрузки изменённых исходников. В чистом дереве после сборки установщик лежит в installer/out. Папку bin загружать нельзя.
+Для публикации возьмите **Pixel-Launcher-Setup.exe** и **PixelLauncher-source-5.1.2.zip** из папки release. В уже созданном репозитории сохраните его адрес и начните с шага 3 после загрузки изменённых исходников. В чистом дереве после сборки установщик лежит в installer/out под именем Pixel Launcher Setup.exe. Для публикации используйте копию с дефисами. Папку bin загружать нельзя.
 
 Подписанный пакет **PixelDesktop.update** можно добавить к релизу отдельно. Старое имя файла нужно для совместимости. Без этого вложения доступна установка через EXE, а автоматическое обновление с этого релиза не работает. Для загрузки самого установщика закрытый ключ не нужен.
 
 ## Первый релиз через браузер
 
 1. Войдите на GitHub и откройте [создание репозитория](https://github.com/new). Укажите имя, например **Pixel-Launcher**, выберите **Public**. Для загрузки готовых исходников оставьте README, .gitignore и лицензию на этапе создания пустыми. Нажмите **Create repository**. Если хотите оставить код закрытым, создайте публичный репозиторий с одним README для релизов и пропустите шаг 2.
-2. Распакуйте **PixelLauncher-source-5.1.1.zip**. В пустом репозитории нажмите **uploading an existing file**. Если есть коммит, выберите **Add file → Upload files**. Перетащите содержимое архива с сохранением папок. В корне должны оказаться Cargo.toml, build.ps1, README.md, native, files, installer и другие файлы проекта. Нажмите **Commit changes**. [Инструкция GitHub по загрузке файлов](https://docs.github.com/en/repositories/working-with-files/managing-files/adding-a-file-to-a-repository).
-3. На главной странице репозитория выберите **Releases → Create a new release** или **Draft a new release**. Выберите **Choose a tag**, введите **v5.1.1** и создайте новый тег на ветке с загруженными файлами. Заголовок релиза — **Pixel Launcher 5.1.1**.
-4. В область вложений релиза перетащите **Pixel Launcher Setup.exe** и, если подготовлен, **PixelDesktop.update** из той же сборки. Имя второго файла должно совпадать полностью. Оставьте **Set as a pre-release** выключенным. Сделайте релиз последним стабильным (**Latest**) и нажмите **Publish release**. [Публикация релизов на GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
+2. Распакуйте **PixelLauncher-source-5.1.2.zip**. В пустом репозитории нажмите **uploading an existing file**. Если есть коммит, выберите **Add file → Upload files**. Перетащите содержимое архива с сохранением папок. В корне должны оказаться Cargo.toml, build.ps1, README.md, native, files, installer и другие файлы проекта. Нажмите **Commit changes**. [Инструкция GitHub по загрузке файлов](https://docs.github.com/en/repositories/working-with-files/managing-files/adding-a-file-to-a-repository).
+3. На главной странице репозитория выберите **Releases → Create a new release** или **Draft a new release**. Выберите **Choose a tag**, введите **v5.1.2** и создайте новый тег на ветке с загруженными файлами. Заголовок релиза — **Pixel Launcher 5.1.2**.
+4. В область вложений релиза перетащите **Pixel-Launcher-Setup.exe** и, если подготовлен, **PixelDesktop.update** из той же сборки. Имя второго файла должно совпадать полностью. Оставьте **Set as a pre-release** выключенным. Сделайте релиз последним стабильным (**Latest**) и нажмите **Publish release**. [Публикация релизов на GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
 5. Скопируйте адрес репозитория. В Pixel Launcher откройте **Настройки → Обновления**, укажите адрес вида `имя/Pixel-Desktop`, нажмите **Сохранить → Проверить**. При наличии подписанного пакета и совпадении установленной и опубликованной версий появится сообщение «У вас последняя версия». Для включения автоматической проверки используйте переключатель. До публикации программа работает без сетевых проверок.
-6. Отправляйте друзьям ссылку на **Releases**. Для установки достаточно **Pixel Launcher Setup.exe**. До встраивания адреса в следующую сборку адрес в настройках задаётся на каждом компьютере отдельно.
+6. Отправляйте друзьям ссылку на **Releases**. Для установки достаточно **Pixel-Launcher-Setup.exe**. До встраивания адреса в следующую сборку адрес в настройках задаётся на каждом компьютере отдельно.
 
 ## Какие файлы можно публиковать
 
 | Файл | Назначение |
 | --- | --- |
-| Pixel Launcher Setup.exe | Установщик для Windows x64, вложение релиза |
+| Pixel-Launcher-Setup.exe | Установщик для Windows x64, вложение релиза |
 | PixelDesktop.update | Подписанный пакет автообновления, вложение релиза |
-| PixelLauncher-source-5.1.1.zip | Подготовленные исходники для шага 2 |
+| PixelLauncher-source-5.1.2.zip | Подготовленные исходники для шага 2 |
 | release/publisher.blob | Открытый ключ проверки, входит в исходники |
 
 Не загружайте всю рабочую папку. В ней могут быть личные настройки, закреплённые папки, локальные журналы и файлы отладки. Никому не передавайте PixelDesktop.dpapi. В репозитории нет закрытого ключа.
@@ -32,7 +32,7 @@
 git init -b main
 git add .
 git status --short
-git commit -m "Pixel Launcher 5.1.1"
+git commit -m "Pixel Launcher 5.1.2"
 git remote add origin https://github.com/OWNER/Pixel-Desktop.git
 git push -u origin main
 ```
@@ -48,7 +48,7 @@ git push -u origin main
 .\tests\test.ps1
 ```
 
-3. Опубликуйте коммит и создайте новый релиз с более высоким номером, например **v5.1.2**. Приложите Pixel Launcher Setup.exe и PixelDesktop.update из installer/out. Обновляйте установщик и пакет одновременно.
+3. Опубликуйте коммит и создайте новый релиз с более высоким номером, например **v5.1.3**. Приложите Pixel-Launcher-Setup.exe и PixelDesktop.update из installer/out. Обновляйте установщик и пакет одновременно.
 4. Проверьте предыдущую установленную версию через «Проверить». Программа использует [постоянный адрес последнего релиза](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) вида `https://github.com/OWNER/REPO/releases/latest/download/PixelDesktop.update`. Переадресация допускается только на HTTPS-адреса GitHub для файлов релиза.
 
 Закрытый ключ защищён Windows DPAPI текущего пользователя. Сохраните резервную копию ключа и профиля Windows. Простого переноса файла на другой компьютер может быть недостаточно для расшифровки. При потере ключа старые установки не смогут принять пакет, подписанный другим ключом. Для собственного независимого форка можно создать отдельную пару ключей в новой копии проекта без исходного publisher.blob через `SignRelease.ps1 -Initialize -KeyFile ...`. Такой форк имеет свой канал доверия.
