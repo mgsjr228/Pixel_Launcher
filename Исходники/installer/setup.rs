@@ -37,6 +37,9 @@ fn identical(p: &Path) -> bool {
     }) && fs::read(p).is_ok_and(|b| b == PAYLOAD)
 }
 fn dest(folder: &Path) -> io::Result<PathBuf> {
+    // Prefer an existing verified copy, even if a formerly occupied name
+    // became free. Otherwise the old, versioned copy cannot be uninstalled.
+    let mut free = None;
     for n in 0..100 {
         let name = match n {
             0 => "Pixel Launcher".into(),
@@ -44,11 +47,15 @@ fn dest(folder: &Path) -> io::Result<PathBuf> {
             _ => format!("Pixel Launcher {} ({n})", env!("CARGO_PKG_VERSION")),
         };
         let path = folder.join(format!("{name}.exe"));
-        if !path.try_exists()? || identical(&path) {
-            return Ok(path);
+        if path.try_exists()? {
+            if identical(&path) {
+                return Ok(path);
+            }
+        } else if free.is_none() {
+            free = Some(path);
         }
     }
-    Err(io::ErrorKind::AlreadyExists.into())
+    free.ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 fn install(folder: &Path) -> io::Result<PathBuf> {
     let path = dest(folder)?;
@@ -156,15 +163,29 @@ fn uninstall(path: &Path, startup: &login::Startup, live: bool) -> io::Result<()
         "Закройте окна Pixel Files и попробуйте ещё раз",
     ))
 }
-fn start_payload(path: &Path, folder: &Path) -> io::Result<()> {
+fn check_dock_slot() -> io::Result<()> {
+    let name = wide(DOCK_MUTEX);
+    let mutex = unsafe { CreateMutexW(0, 0, name.as_ptr()) };
+    if mutex == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let busy = unsafe { GetLastError() == 183 };
+    unsafe {
+        CloseHandle(mutex);
+    }
+    if busy {
+        return Err(io::Error::other(OTHER_DOCK));
+    }
+    Ok(())
+}
+fn start_payload(path: &Path, folder: &Path) -> io::Result<std::process::Child> {
     if !identical(path) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     std::process::Command::new(path)
         .arg("--installed")
         .current_dir(folder)
-        .spawn()?;
-    Ok(())
+        .spawn()
 }
 fn draw(k: f32, path: &Path, done: bool, removing: bool, hot: i32) -> Canvas {
     let mut c = Canvas::new(492, 368, k);
@@ -195,7 +216,9 @@ fn draw(k: f32, path: &Path, done: bool, removing: bool, hot: i32) -> Canvas {
         0,
     );
     c.text(
-        if removing {
+        if hot == -3 {
+            "Запускаем док…"
+        } else if removing {
             "Удалить Pixel Launcher?"
         } else if done {
             "Pixel Launcher уже установлен"
@@ -211,7 +234,12 @@ fn draw(k: f32, path: &Path, done: bool, removing: bool, hot: i32) -> Canvas {
         1,
         0,
     );
-    let lines = if removing {
+    let lines = if hot == -3 {
+        [
+            "Ждём появления дока Pixel Launcher.",
+            "Настройки прежней версии сохранятся.",
+        ]
+    } else if removing {
         [
             "Док закроется, панель Windows вернётся. Ярлык",
             "автозапуска и EXE будут удалены. Настройки останутся.",
@@ -283,6 +311,9 @@ fn draw(k: f32, path: &Path, done: bool, removing: bool, hot: i32) -> Canvas {
     .copied()
     .enumerate()
     {
+        if hot == -3 && i != 0 {
+            continue;
+        }
         let active = hot == i as i32;
         let main = i == 2;
         c.card(
@@ -331,6 +362,11 @@ fn test() -> io::Result<()> {
     let b = install(&temp)?;
     assert_ne!(b, p);
     assert!(identical(&b) && fs::read(&p)? == b"existing");
+    fs::remove_file(&p)?;
+    assert_eq!(dest(&temp)?, b);
+    assert_eq!(install(&temp)?, b);
+    assert!(!p.exists());
+    fs::write(&p, b"existing")?;
     let scratch = temp.join("Startup");
     fs::create_dir(&scratch)?;
     let entry = login::Startup::in_dir(scratch.clone(), b.clone());
@@ -369,6 +405,7 @@ fn run() -> io::Result<()> {
     let h = create("Установка", false, false, true, false);
     let mut hot = -2;
     let mut down = -1;
+    let mut launching: Option<(std::process::Child, i64)> = None;
     let mut drag = None;
     timer(h, 32);
     let c = draw(k, &path, done, removing, -1);
@@ -386,6 +423,29 @@ fn run() -> io::Result<()> {
         }
         let u = ((p.x - x) as f32 / k) as i32;
         let v = ((p.y - y) as f32 / k) as i32;
+        if let Some((child, deadline)) = launching.as_mut() {
+            if let Some(result) = child.try_wait()? {
+                return Err(io::Error::other(if result.code() == Some(BUSY_EXIT) {
+                    OTHER_DOCK
+                } else {
+                    "Процесс завершился до появления дока. Повторите запуск с рабочего стола."
+                }));
+            }
+            if dock_window(Some(child.id())).is_some_and(visible) {
+                break;
+            }
+            if time() >= *deadline {
+                return Err(io::Error::other("Файлы установлены, но появление дока не подтверждено. Проверьте запуск с рабочего стола."));
+            }
+            if e.is_some_and(|evt| {
+                evt.msg == 0x10
+                    || evt.msg == 0x100 && evt.wp == 27
+                    || evt.msg == 0x202 && (424..468).contains(&u) && (23..67).contains(&v)
+            }) {
+                break;
+            }
+            continue;
+        }
         let on = if (424..468).contains(&u) && (23..67).contains(&v) {
             0
         } else if (297..341).contains(&v) && (183..298).contains(&u) {
@@ -440,6 +500,7 @@ fn run() -> io::Result<()> {
                     message("Pixel Launcher удалён. Ваши настройки сохранены.");
                     break;
                 }
+                check_dock_slot()?;
                 if !done {
                     if folder.join("Pixel.portable").exists() {
                         return Err(io::Error::other(
@@ -448,8 +509,10 @@ fn run() -> io::Result<()> {
                     }
                     path = install(&folder)?;
                 }
-                start_payload(&path, &folder)?;
-                break;
+                let child = start_payload(&path, &folder)?;
+                launching = Some((child, time() + 20000));
+                let c = draw(k, &path, done, false, -3);
+                present(h, &c, x, y, 0, 255, false);
             }
         }
     }
